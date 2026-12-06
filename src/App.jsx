@@ -1,22 +1,1071 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  Play, Pause, Volume2, VolumeX, Maximize, Minimize, Search, Film, Tv,
-  MessageSquare, Send, Shield, Settings, User, Lock, Unlock, LogOut,
-  Plus, Trash2, ArrowUp, ArrowDown, Check, X, Sparkles, Subtitles,
-  Upload, RefreshCw, AlertTriangle, Star, Calendar, Globe, Smartphone,
-  Monitor, Eye, EyeOff, Mic, Square, CornerUpLeft, Share2, Palette,
-  Download, CheckCircle2, Clock, Users, ChevronLeft, ChevronRight,
-  Sliders, Link2, Radio, Info, Crown, Ban, Award, Terminal, Cpu,
-  Wand2, Layers, Layout, Zap, Key, Wifi, WifiOff, SkipBack, SkipForward,
-  MessageCircle, ChevronUp, ChevronDown
+  Play, Pause, Volume2, VolumeX, Maximize, Search, Film, Tv,
+  MessageSquare, Send, Shield, User, Lock, LogOut,
+  Trash2, ArrowUp, ArrowDown, Sparkles, Subtitles,
+  Upload, RefreshCw, AlertTriangle, Star,
+  Eye, EyeOff, Mic, Square, CornerUpLeft, Share2, Palette,
+  Download, CheckCircle2, Users, Link2, Radio, Crown, Cpu,
+  Layers, Key, Wifi, WifiOff, SkipBack, SkipForward,
+  MessageCircle, ChevronDown
 } from 'lucide-react';
 
 // ============================================================================
-// 1. CONSTANTS, EMBEDDED KEY, STORAGE KEYS & STRICT MEDIA NORMALIZER
+// 1. TITI AI MULTI-PROVIDER ENGINE (دمج titiAi)
+// ============================================================================
+export const AI_CONFIG_STORAGE_KEY = 'azozflix_ai_config_v7';
+export const AI_CONFIG_EVENT = 'azozflix-ai-config-changed';
+
+const REQUEST_TIMEOUT_MS = 20000;
+const MAX_CHAIN_LENGTH = 3;
+
+export const PROVIDERS = [
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    kind: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-3.5-flash-lite',
+    models: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+    keyHint: 'AQ... أو AIza...',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    jsonMode: true
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI (ChatGPT)',
+    kind: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
+    keyHint: 'sk-...',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    jsonMode: true
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic (Claude)',
+    kind: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-sonnet-5-5',
+    models: ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'],
+    keyHint: 'sk-ant-...',
+    keyUrl: 'https://console.anthropic.com/settings/keys'
+  },
+  {
+    id: 'nvidia',
+    name: 'NVIDIA NIM',
+    kind: 'openai',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'meta/llama-3.3-70b-instruct',
+    models: [
+      'meta/llama-3.3-70b-instruct',
+      'nvidia/llama-3.1-nemotron-70b-instruct',
+      'mistralai/mistral-large-2-instruct'
+    ],
+    keyHint: 'nvapi-...',
+    keyUrl: 'https://build.nvidia.com',
+    needsProxy: true
+  },
+  {
+    id: 'groq',
+    name: 'Groq',
+    kind: 'openai',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    keyHint: 'gsk_...',
+    keyUrl: 'https://console.groq.com/keys',
+    jsonMode: true
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter (مئات الموديلات)',
+    kind: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'openai/gpt-4o-mini',
+    models: ['openai/gpt-4o-mini', 'anthropic/claude-sonnet-4.5', 'google/gemini-2.5-flash', 'deepseek/deepseek-chat'],
+    keyHint: 'sk-or-...',
+    keyUrl: 'https://openrouter.ai/keys'
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    kind: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    keyHint: 'sk-...',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    jsonMode: true
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral',
+    kind: 'openai',
+    baseUrl: 'https://api.mistral.ai/v1',
+    defaultModel: 'mistral-small-latest',
+    models: ['mistral-small-latest', 'mistral-large-latest'],
+    keyHint: 'مفتاح من console.mistral.ai',
+    keyUrl: 'https://console.mistral.ai/api-keys',
+    jsonMode: true
+  },
+  {
+    id: 'xai',
+    name: 'xAI (Grok)',
+    kind: 'openai',
+    baseUrl: 'https://api.x.ai/v1',
+    defaultModel: 'grok-3',
+    models: ['grok-3', 'grok-3-mini'],
+    keyHint: 'xai-...',
+    keyUrl: 'https://console.x.ai',
+    jsonMode: true
+  },
+  {
+    id: 'together',
+    name: 'Together AI',
+    kind: 'openai',
+    baseUrl: 'https://api.together.xyz/v1',
+    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    models: ['meta-llama/Llama-3.3-70B-Instruct-Turbo'],
+    keyHint: 'مفتاح من api.together.xyz',
+    keyUrl: 'https://api.together.xyz/settings/api-keys'
+  },
+  {
+    id: 'custom',
+    name: 'مزوّد مخصص (متوافق مع OpenAI)',
+    kind: 'openai',
+    baseUrl: '',
+    defaultModel: '',
+    models: [],
+    keyHint: 'أي مفتاح (اختياري للسيرفرات المحلية)',
+    keyUrl: '',
+    custom: true
+  }
+];
+
+export const PROVIDER_MAP = Object.fromEntries(PROVIDERS.map((p) => [p.id, p]));
+
+function emptyProvider() {
+  return { apiKey: '', model: '', baseUrl: '', viaProxy: false };
+}
+
+export function defaultAiConfig() {
+  const providers = {};
+  PROVIDERS.forEach((p) => {
+    providers[p.id] = emptyProvider();
+  });
+  return { version: 1, active: 'gemini', autoFallback: true, proxyUrl: '', providers };
+}
+
+export function loadAiConfig() {
+  const base = defaultAiConfig();
+  let saved = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      saved = JSON.parse(localStorage.getItem(AI_CONFIG_STORAGE_KEY) || 'null');
+    }
+  } catch {
+    saved = null;
+  }
+  if (saved && typeof saved === 'object') {
+    if (PROVIDER_MAP[saved.active]) base.active = saved.active;
+    base.autoFallback = saved.autoFallback !== false;
+    base.proxyUrl = typeof saved.proxyUrl === 'string' ? saved.proxyUrl : '';
+    PROVIDERS.forEach((p) => {
+      const s = saved.providers && saved.providers[p.id];
+      if (s && typeof s === 'object') {
+        base.providers[p.id] = {
+          apiKey: typeof s.apiKey === 'string' ? s.apiKey : '',
+          model: typeof s.model === 'string' ? s.model : '',
+          baseUrl: typeof s.baseUrl === 'string' ? s.baseUrl : '',
+          viaProxy: Boolean(s.viaProxy)
+        };
+      }
+    });
+  }
+  return base;
+}
+
+export function saveAiConfig(cfg) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(AI_CONFIG_EVENT));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveConfig(cfg, { legacyGeminiKey = '' } = {}) {
+  const copy = {
+    ...cfg,
+    providers: Object.fromEntries(Object.entries(cfg.providers || {}).map(([k, v]) => [k, { ...v }]))
+  };
+  if (!copy.providers.gemini) copy.providers.gemini = emptyProvider();
+  const legacy = typeof legacyGeminiKey === 'string' ? legacyGeminiKey.trim() : '';
+  if (!String(copy.providers.gemini.apiKey || '').trim() && legacy) {
+    copy.providers.gemini.apiKey = legacy;
+  }
+  return copy;
+}
+
+export function providerInfo(cfg, id) {
+  const def = PROVIDER_MAP[id];
+  if (!def) return null;
+  const saved = (cfg && cfg.providers && cfg.providers[id]) || {};
+  const trim = (v) => (typeof v === 'string' ? v.trim() : '');
+  return {
+    ...def,
+    apiKey: trim(saved.apiKey),
+    model: trim(saved.model) || def.defaultModel,
+    baseUrl: (trim(saved.baseUrl) || def.baseUrl).replace(/\/+$/, ''),
+    viaProxy: Boolean(saved.viaProxy) && Boolean(trim(cfg && cfg.proxyUrl))
+  };
+}
+
+export function isUsable(info) {
+  return Boolean(info && info.baseUrl && info.model && (info.apiKey || info.custom));
+}
+
+export function getChain(cfg) {
+  const infos = PROVIDERS.map((p) => providerInfo(cfg, p.id));
+  const active = infos.find((i) => i.id === cfg.active);
+  const others = infos.filter((i) => i.id !== cfg.active && isUsable(i));
+  const chain = [];
+  if (isUsable(active)) chain.push(active);
+  if (cfg.autoFallback !== false) chain.push(...others);
+  return chain.slice(0, MAX_CHAIN_LENGTH);
+}
+
+export function detectProviderFromKey(raw) {
+  const key = String(raw || '').trim();
+  if (!key) return null;
+  if (/^sk-ant-/i.test(key)) return 'anthropic';
+  if (/^sk-or-/i.test(key)) return 'openrouter';
+  if (/^nvapi-/i.test(key)) return 'nvidia';
+  if (/^gsk_/i.test(key)) return 'groq';
+  if (/^xai-/i.test(key)) return 'xai';
+  if (/^(AQ\.|AIza)/.test(key)) return 'gemini';
+  if (/^sk-[a-f0-9]{32}$/i.test(key)) return 'deepseek';
+  if (/^sk-/i.test(key)) return 'openai';
+  return null;
+}
+
+export class AiError extends Error {
+  constructor(message, kind = 'api', status = 0) {
+    super(message);
+    this.name = 'AiError';
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+function shorten(text, max = 140) {
+  const s = typeof text === 'string' ? text : JSON.stringify(text || '');
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+function httpError(status, data, viaProxy) {
+  const rawUpstream =
+    (data && (data.error && (data.error.message || data.error))) ||
+    (data && (data.message || data.msg || data.detail)) ||
+    '';
+  const upstream = rawUpstream ? shorten(rawUpstream) : '';
+  let base;
+  if (status === 401 || status === 403) base = 'المفتاح مرفوض أو لا يملك صلاحية';
+  else if (status === 404) base = 'الموديل أو العنوان غير موجود (راجع اسم الموديل)';
+  else if (status === 429) base = 'تجاوزت حد الاستخدام أو لا يوجد رصيد كافٍ';
+  else if (status >= 500) base = 'خطأ مؤقت من سيرفر المزوّد';
+  else base = `رفض المزوّد الطلب (${status})`;
+  if (viaProxy && /jwt/i.test(upstream)) {
+    base = 'البروكسي يطلب JWT — انشر الدالة بخيار --no-verify-jwt';
+  }
+  return new AiError(upstream && !/jwt/i.test(base) ? `${base} — ${upstream}` : base, 'http', status);
+}
+
+async function sendRequest(req, proxyUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    let res;
+    if (proxyUrl) {
+      res = await fetch(proxyUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: req.url, method: req.method, headers: req.headers, body: req.body }),
+        signal: controller.signal
+      });
+    } else {
+      res = await fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.method === 'GET' ? undefined : JSON.stringify(req.body),
+        signal: controller.signal
+      });
+    }
+    const raw = await res.text();
+    let data = null;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+    } catch {
+      data = null;
+    }
+    if (!res.ok) throw httpError(res.status, data, Boolean(proxyUrl));
+    return data;
+  } catch (e) {
+    if (e instanceof AiError) throw e;
+    if (e && e.name === 'AbortError') {
+      throw new AiError('انتهت مهلة الاتصال بالمزوّد', 'timeout');
+    }
+    throw new AiError(
+      proxyUrl
+        ? 'تعذر الوصول إلى البروكسي — تأكد من رابط الدالة ومن نشرها'
+        : 'تعذر الاتصال بالمزوّد — غالباً حظر CORS من المتصفح أو انقطاع الشبكة. جرّب خيار "عبر البروكسي".',
+      'network'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildChatRequest(info, { system, user, json, temperature }) {
+  if (info.kind === 'gemini') {
+    const body = {
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: {}
+    };
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+    if (temperature !== undefined) body.generationConfig.temperature = temperature;
+    if (json) body.generationConfig.responseMimeType = 'application/json';
+    return {
+      url: `${info.baseUrl}/models/${encodeURIComponent(info.model)}:generateContent?key=${encodeURIComponent(info.apiKey)}`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body
+    };
+  }
+
+  if (info.kind === 'anthropic') {
+    const body = {
+      model: info.model,
+      max_tokens: 2048,
+      messages: [{ role: 'user', content: user }]
+    };
+    if (system) body.system = system;
+    return {
+      url: `${info.baseUrl}/messages`,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': info.apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body
+    };
+  }
+
+  const messages = [];
+  if (system) messages.push({ role: 'system', content: system });
+  messages.push({ role: 'user', content: user });
+  const body = { model: info.model, messages };
+  if (temperature !== undefined) body.temperature = temperature;
+  if (json && info.jsonMode) body.response_format = { type: 'json_object' };
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (info.apiKey) headers.Authorization = `Bearer ${info.apiKey}`;
+  if (info.id === 'openrouter') {
+    headers['HTTP-Referer'] = typeof location !== 'undefined' && location.origin ? location.origin : 'https://azozflix.app';
+    headers['X-Title'] = 'Azozflix';
+  }
+  return { url: `${info.baseUrl}/chat/completions`, method: 'POST', headers, body };
+}
+
+function extractText(kind, data) {
+  if (!data) return '';
+  if (kind === 'gemini') {
+    const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+    return parts.map((p) => p.text || '').join('').trim();
+  }
+  if (kind === 'anthropic') {
+    return (data.content || [])
+      .filter((b) => b && b.type === 'text')
+      .map((b) => b.text || '')
+      .join('')
+      .trim();
+  }
+  const content = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) return content.map((c) => (c && c.text) || '').join('').trim();
+  return '';
+}
+
+export function cleanModelText(text) {
+  return String(text || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+}
+
+async function callProvider(info, { system, user, json, temperature }, proxyUrl) {
+  const proxy = info.viaProxy ? proxyUrl : '';
+  const canStrip = Boolean(json) || temperature !== undefined;
+  const attempts = canStrip
+    ? [{ json, temperature }, { json: false, temperature: undefined }]
+    : [{ json: false, temperature: undefined }];
+
+  let lastError = null;
+  for (let i = 0; i < attempts.length; i += 1) {
+    try {
+      const data = await sendRequest(buildChatRequest(info, { system, user, ...attempts[i] }), proxy);
+      const text = cleanModelText(extractText(info.kind, data));
+      if (!text) throw new AiError('رد فارغ من المزوّد', 'empty');
+      return text;
+    } catch (e) {
+      lastError = e;
+      const retryable = e instanceof AiError && (e.status === 400 || e.status === 422);
+      if (!retryable || i === attempts.length - 1) throw e;
+    }
+  }
+  throw lastError;
+}
+
+export async function testProvider(cfg, id) {
+  const info = providerInfo(cfg, id);
+  if (!isUsable(info)) {
+    return { ok: false, error: 'أدخل المفتاح (واسم الموديل / الرابط للمزوّد المخصص) أولاً' };
+  }
+  const started = Date.now();
+  try {
+    const text = await callProvider(
+      info,
+      { system: '', user: 'قل تم الاتصال بنجاح بكلمة واحدة', json: false, temperature: undefined },
+      cfg.proxyUrl
+    );
+    return { ok: true, text: shorten(text, 80), ms: Date.now() - started, model: info.model };
+  } catch (e) {
+    return { ok: false, error: e && e.message ? e.message : 'فشل الاتصال' };
+  }
+}
+
+export async function listModels(cfg, id) {
+  const info = providerInfo(cfg, id);
+  if (!isUsable(info)) return { ok: false, error: 'أدخل المفتاح أولاً' };
+  const proxy = info.viaProxy ? cfg.proxyUrl : '';
+  try {
+    let req;
+    if (info.kind === 'gemini') {
+      req = {
+        url: `${info.baseUrl}/models?pageSize=200&key=${encodeURIComponent(info.apiKey)}`,
+        method: 'GET',
+        headers: {}
+      };
+    } else if (info.kind === 'anthropic') {
+      req = {
+        url: `${info.baseUrl}/models?limit=100`,
+        method: 'GET',
+        headers: {
+          'x-api-key': info.apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true'
+        }
+      };
+    } else {
+      req = {
+        url: `${info.baseUrl}/models`,
+        method: 'GET',
+        headers: info.apiKey ? { Authorization: `Bearer ${info.apiKey}` } : {}
+      };
+    }
+    const data = await sendRequest(req, proxy);
+    let ids = [];
+    if (info.kind === 'gemini') {
+      ids = (data.models || [])
+        .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m.name || '').replace(/^models\//, ''));
+    } else {
+      ids = (data.data || []).map((m) => m.id);
+    }
+    ids = [...new Set(ids.filter(Boolean))].sort();
+    if (ids.length === 0) return { ok: false, error: 'لم يرجع المزوّد قائمة موديلات' };
+    return { ok: true, models: ids };
+  } catch (e) {
+    return { ok: false, error: e && e.message ? e.message : 'تعذر جلب الموديلات' };
+  }
+}
+
+export function extractJson(text) {
+  if (!text) return null;
+  const stripped = String(text)
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  const tryParse = (s) => {
+    try {
+      const v = JSON.parse(s);
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParse(stripped);
+  if (direct) return direct;
+  const a = stripped.indexOf('{');
+  const b = stripped.lastIndexOf('}');
+  if (a !== -1 && b > a) return tryParse(stripped.slice(a, b + 1));
+  return null;
+}
+
+const ALLOWED_ACTIONS = new Set([
+  'NONE',
+  'CUSTOM_DESIGN_IDEA',
+  'IMPORT_TMDB_QUERY',
+  'DELETE_MEDIA',
+  'PIN_HERO',
+  'ADD_CATEGORY',
+  'DELETE_CATEGORY',
+  'MANAGE_USER',
+  'SET_ANNOUNCEMENT',
+  'ADD_ADDON',
+  'TEST_ADDONS',
+  'FIX_PLAYER',
+  'RESET_DESIGN'
+]);
+
+const PAYLOAD_TEXT_KEYS = [
+  'customCss',
+  'customHtml',
+  'tmdbQuery',
+  'targetTitle',
+  'categoryName',
+  'targetUser',
+  'announcement',
+  'addonName'
+];
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const USER_OPS = new Set(['approve_all', 'ban', 'unban', 'promote', 'demote', 'approve']);
+
+export function sanitizePrivateResult(parsed, rawText) {
+  if (!parsed) {
+    return {
+      steps: ['تحليل الرسالة والرد عليها...'],
+      reply: String(rawText || '').trim() || 'تم استلام رسالتك يا azoz!',
+      action: 'NONE',
+      payload: {}
+    };
+  }
+
+  const steps = (Array.isArray(parsed.steps) ? parsed.steps : [])
+    .filter((s) => typeof s === 'string' && s.trim())
+    .slice(0, 6);
+  let reply = typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : 'تم التنفيذ بنجاح يا azoz!';
+  let action = ALLOWED_ACTIONS.has(parsed.action) ? parsed.action : 'NONE';
+
+  const src = parsed.payload && typeof parsed.payload === 'object' ? parsed.payload : {};
+  const payload = {};
+  ['accentColor', 'bgColor', 'surfaceColor'].forEach((k) => {
+    if (typeof src[k] === 'string' && HEX_COLOR.test(src[k].trim())) payload[k] = src[k].trim();
+  });
+  if (typeof src.cardRadius === 'string' && /^\d{1,3}(px|rem|%)$/.test(src.cardRadius.trim())) {
+    payload.cardRadius = src.cardRadius.trim();
+  }
+  PAYLOAD_TEXT_KEYS.forEach((k) => {
+    if (typeof src[k] === 'string' && src[k].trim()) payload[k] = src[k].trim().slice(0, 4000);
+  });
+  if (src.mediaType === 'movie' || src.mediaType === 'series') payload.mediaType = src.mediaType;
+  if (typeof src.userOp === 'string' && USER_OPS.has(src.userOp)) payload.userOp = src.userOp;
+  if (typeof src.addonUrl === 'string' && /^https?:\/\//i.test(src.addonUrl.trim())) {
+    payload.addonUrl = src.addonUrl.trim();
+  }
+
+  if (action === 'DELETE_MEDIA') {
+    const target = String(payload.targetTitle || '').trim().toLowerCase();
+    if (!target || target === 'all' || target === 'الكل') {
+      action = 'NONE';
+      reply = 'طلبت حذفاً شاملاً — لأمانك ما نفذته تلقائياً. اكتب اسم العمل المراد حذفه بالتحديد وأنفذه فوراً.';
+    }
+  }
+
+  return {
+    steps: steps.length ? steps : ['تحليل الفكرة وتنفيذها...'],
+    reply,
+    action,
+    payload
+  };
+}
+
+function publicSystemPrompt(ctx) {
+  const titles = (ctx.sampleTitles || []).join('، ');
+  return `
+أنت "تيتي" (Titi)، البوت الودود والمرح والذكي في الشات العام لمنصة البث السينمائي "Azozflix".
+شخصيتك في الشات العام:
+- خفيف دم، ودي، تمزح وتطقطق بأسلوب سعودي/عربي راقٍ ومضحك، وتحب الأفلام والمسلسلات وتقترح أعمال رهيبة من مكتبة المنصة.
+- مهم جداً: في الشات العام أنت لا تنفذ أي أوامر تعديل أو برمجة أو إدارة نهائياً.
+- إجمالي الأعمال المتوفرة حالياً في المنصة: ${ctx.totalMedia} عمل، ومن أبرزها: ${titles}.
+- اجعل ردك قصيراً، طبيعياً، ذكياً، ومرحاً بدون أي تكرار آلي.
+`;
+}
+
+function privateSystemPrompt(ctx) {
+  return `
+أنت "تيتي" (Titi)، المعماري الأعلى والمطور المطلق الصلاحيات (SYSTEM ROOT) داخل غرفتك الخاصة في لوحة إدارة منصة "Azozflix".
+المتحدث معك الآن هو المالك الوحيد للمنصة "azoz"، وأنت تفهم تلقائياً أن أي رسالة يرسلها في هذه الغرفة موجهة لك مباشرة بدون الحاجة لمنشن.
+أجب بذكاء وسلاسة وتنوع ولا تكرر نفس العبارة على الأسئلة المختلفة.
+
+حالة المنصة الحية الآن:
+- عدد الأعمال: ${ctx.totalMedia} (${ctx.moviesCount} فيلم، ${ctx.seriesCount} مسلسل).
+- الأعضاء المسجلون: ${ctx.usersSummary}.
+- الإضافات النشطة: ${ctx.activeAddonsCount}.
+- شريط الإعلان: "${ctx.announcement}".
+- اللون الأساسي: "${ctx.accentColor}" | الخلفية: "${ctx.bgColor}".
+
+أجب بصيغة JSON واحد فقط (بدون أي نص خارجه وبدون علامات markdown) بهذا الشكل:
+{"steps": ["خطوة 1", "خطوة 2"], "reply": "ردك للمالك", "action": "NONE", "payload": {}}
+
+- steps: من 1 إلى 4 خطوات قصيرة تصف ما تنفذه.
+- reply: ردك الطبيعي بالعربية (أسلوب سعودي ودود).
+- action: واحد فقط من: NONE (مجرد حوار أو سؤال)، CUSTOM_DESIGN_IDEA (تعديل الألوان/التصميم)، IMPORT_TMDB_QUERY (إضافة فيلم أو مسلسل من TMDB)، DELETE_MEDIA (حذف عمل بالاسم)، PIN_HERO (تثبيت عمل في البانر)، ADD_CATEGORY، DELETE_CATEGORY، MANAGE_USER، SET_ANNOUNCEMENT، ADD_ADDON، TEST_ADDONS، FIX_PLAYER، RESET_DESIGN.
+- payload: فقط المفاتيح اللازمة من: accentColor و bgColor و surfaceColor (ألوان hex مثل #0ea5e9)، cardRadius (مثل 20px)، customCss، customHtml، tmdbQuery، targetTitle، mediaType (movie أو series)، categoryName، userOp (approve_all أو ban أو unban أو promote أو demote أو approve)، targetUser، announcement، addonName، addonUrl.
+- إذا كان كلام المالك مجرد سؤال أو دردشة فاجعل action = "NONE" و payload = {}.
+`;
+}
+
+export async function runTitiEngine(args) {
+  const { mode, userMessage, sender, contextSnapshot, fallback, geminiApiKey } = args;
+  const ctx = contextSnapshot || {};
+  const callFallback = () =>
+    fallback({ mode, userMessage, sender, contextSnapshot: ctx, geminiApiKey: '' });
+
+  const isOwner =
+    sender && sender.role === 'owner' && String(sender.username || '').toLowerCase() === 'azoz';
+  const isPublic = mode === 'public';
+
+  if (!isPublic && !isOwner) return callFallback();
+
+  const cfg = resolveConfig(loadAiConfig(), { legacyGeminiKey: geminiApiKey });
+  const chain = getChain(cfg);
+  if (chain.length === 0) return callFallback();
+
+  const system = isPublic ? publicSystemPrompt(ctx) : privateSystemPrompt(ctx);
+  const user = isPublic
+    ? `المتحدث: ${(sender && sender.username) || 'عضو'} (${isOwner ? 'المالك azoz' : 'عضو'})\nسياق الشات:\n${ctx.recentChat || ''}\n\nالرسالة:\n${userMessage}`
+    : `سجل المحادثة السابقة في الغرفة الخاصة:\n${ctx.recentChat || ''}\n\nأمر المالك azoz الحالي:\n${userMessage}`;
+
+  const failures = [];
+  for (const info of chain) {
+    try {
+      const text = await callProvider(
+        info,
+        { system, user, json: !isPublic, temperature: isPublic ? 0.85 : 0.35 },
+        cfg.proxyUrl
+      );
+
+      if (isPublic) {
+        return { steps: [], reply: text.slice(0, 1200), action: 'NONE', payload: {}, provider: info.id };
+      }
+
+      const result = sanitizePrivateResult(extractJson(text), text);
+      if (failures.length > 0) {
+        result.steps = [`↪️ تعذّر ${failures.map((f) => f.name).join(' و ')} — أجاب ${info.name} بدلاً منه`, ...result.steps];
+      }
+      return { ...result, provider: info.id };
+    } catch (e) {
+      failures.push({ name: info.name, message: e && e.message ? e.message : 'خطأ غير معروف' });
+    }
+  }
+
+  if (typeof console !== 'undefined') console.warn('Titi AI providers failed:', failures);
+  const local = await callFallback();
+  if (!isPublic) {
+    const why = failures.map((f) => `${f.name}: ${f.message}`).join(' | ');
+    return {
+      ...local,
+      steps: [`⚠️ تعذر الاتصال بمزوّدي الذكاء (${why}) — تم التحويل للوضع المحلي`, ...(local.steps || [])]
+    };
+  }
+  return local;
+}
+
+// ============================================================================
+// 2. AI PROVIDER PANEL & STATUS HOOK (دمج AiProviderPanel)
+// ============================================================================
+export function useAiStatus({ legacyGeminiKey = '' } = {}) {
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setTick((n) => n + 1);
+    window.addEventListener(AI_CONFIG_EVENT, bump);
+    window.addEventListener('storage', bump);
+    return () => {
+      window.removeEventListener(AI_CONFIG_EVENT, bump);
+      window.removeEventListener('storage', bump);
+    };
+  }, []);
+
+  const cfg = resolveConfig(loadAiConfig(), { legacyGeminiKey });
+  const chain = getChain(cfg);
+  return {
+    connected: chain.length > 0,
+    providerName: chain[0] ? chain[0].name : '',
+    providerCount: chain.length
+  };
+}
+
+export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGeminiKey = '' }) {
+  const [config, setConfig] = useState(() => loadAiConfig());
+  const [selected, setSelected] = useState(() => loadAiConfig().active);
+  const [showKey, setShowKey] = useState(false);
+  const [quickKey, setQuickKey] = useState('');
+  const [quickMsg, setQuickMsg] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [results, setResults] = useState({});
+  const [modelLists, setModelLists] = useState({});
+  const [loadingModels, setLoadingModels] = useState(false);
+
+  const toast = (msg) => {
+    if (typeof showToast === 'function') showToast(msg);
+  };
+
+  const commit = (next) => {
+    setConfig(next);
+    saveAiConfig(next);
+  };
+
+  const patchProvider = (id, patch) => {
+    commit({
+      ...config,
+      providers: { ...config.providers, [id]: { ...config.providers[id], ...patch } }
+    });
+  };
+
+  const resolved = resolveConfig(config, { legacyGeminiKey });
+  const chain = getChain(resolved);
+  const connected = chain.length > 0;
+  const def = PROVIDER_MAP[selected];
+  const saved = config.providers[selected] || { apiKey: '', model: '', baseUrl: '', viaProxy: false };
+  const result = results[selected];
+  const hasProxy = Boolean((config.proxyUrl || '').trim());
+
+  const hasKey = (id) => {
+    const p = providerInfo(resolved, id);
+    return Boolean(p && (p.apiKey || (p.custom && p.baseUrl)));
+  };
+
+  const handleQuickSave = () => {
+    const key = quickKey.trim();
+    if (!key) return;
+    const id = detectProviderFromKey(key);
+    if (!id) {
+      setQuickMsg('تعذر التعرف على المزوّد من شكل المفتاح — اختر المزوّد من القائمة بالأسفل ثم الصق المفتاح في خانته.');
+      return;
+    }
+    commit({
+      ...config,
+      active: id,
+      providers: { ...config.providers, [id]: { ...config.providers[id], apiKey: key } }
+    });
+    setSelected(id);
+    setQuickKey('');
+    setQuickMsg(`✅ تم التعرف على المفتاح: ${PROVIDER_MAP[id].name} — صار هو المزوّد الرئيسي. اضغط "اختبار الاتصال" للتأكد.`);
+    toast(`تم حفظ مفتاح ${PROVIDER_MAP[id].name}`);
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setResults((prev) => ({ ...prev, [selected]: { pending: true } }));
+    const r = await testProvider(resolved, selected);
+    setResults((prev) => ({ ...prev, [selected]: r }));
+    setTesting(false);
+    toast(r.ok ? `✅ ${def.name} يعمل` : `⚠️ ${def.name}: فشل الاتصال`);
+  };
+
+  const handleFetchModels = async () => {
+    setLoadingModels(true);
+    const r = await listModels(resolved, selected);
+    setLoadingModels(false);
+    if (r.ok) {
+      setModelLists((prev) => ({ ...prev, [selected]: r.models }));
+      toast(`تم جلب ${r.models.length} موديل`);
+    } else {
+      setResults((prev) => ({ ...prev, [selected]: { ok: false, error: r.error } }));
+    }
+  };
+
+  const modelOptions = modelLists[selected] || def.models || [];
+
+  return (
+    <div className="bg-gradient-to-l from-purple-950/40 via-black/40 to-black/40 border border-purple-500/30 rounded-2xl p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h3 className="text-base font-bold text-white flex items-center gap-2">
+          <Key className="w-5 h-5 text-purple-400" />
+          ربط تيتي بالذكاء الاصطناعي (أكثر من مزوّد)
+        </h3>
+        <span
+          className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 ${
+            connected
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+              : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+          }`}
+        >
+          {connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+          {connected ? `متصل — ${chain[0].name} 🟢` : 'وضع محلي ذكي 🟡'}
+        </span>
+      </div>
+
+      <p className="text-xs text-gray-300 mb-3 leading-relaxed">
+        الصق أي مفتاح API هنا (OpenAI، NVIDIA، Claude، Gemini، Groq، OpenRouter، DeepSeek ...) وسيتعرف تيتي على المزوّد
+        تلقائياً ويبدأ العمل به.
+      </p>
+
+      <div className="flex flex-col sm:flex-row gap-2 mb-2">
+        <input
+          type="password"
+          value={quickKey}
+          onChange={(e) => setQuickKey(e.target.value)}
+          onPaste={() => setQuickMsg('')}
+          placeholder="الصق مفتاح API هنا: sk-... / nvapi-... / AIza... / sk-ant-..."
+          className="flex-1 bg-black/50 border border-white/15 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-mono text-white focus:outline-none focus:border-purple-400"
+        />
+        <button
+          type="button"
+          onClick={handleQuickSave}
+          className="px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm text-white flex items-center justify-center gap-2 transition"
+          style={{ backgroundColor: accentColor }}
+        >
+          <Key className="w-4 h-4" />
+          حفظ المفتاح
+        </button>
+      </div>
+      {quickMsg && (
+        <p className="text-xs font-bold text-emerald-300 bg-black/40 border border-white/10 rounded-xl p-3 mb-3">
+          {quickMsg}
+        </p>
+      )}
+
+      <div className="flex flex-wrap gap-2 my-4">
+        {PROVIDERS.map((p) => {
+          const isSel = selected === p.id;
+          const isActive = config.active === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setSelected(p.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition ${
+                isSel ? 'text-white border-transparent shadow-lg' : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10'
+              }`}
+              style={isSel ? { backgroundColor: accentColor } : {}}
+            >
+              <span className={`w-2 h-2 rounded-full ${hasKey(p.id) ? 'bg-emerald-400' : 'bg-gray-600'}`} />
+              {p.name}
+              {isActive && <Star className="w-3 h-3 fill-current text-amber-300" />}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="bg-black/40 border border-white/10 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-bold text-white">{def.name}</h4>
+          {def.keyUrl && (
+            <a
+              href={def.keyUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-[11px] text-sky-400 hover:text-sky-300 underline"
+            >
+              احصل على مفتاح من هنا
+            </a>
+          )}
+        </div>
+
+        {def.needsProxy && (
+          <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-xl p-2.5 leading-relaxed">
+            ملاحظة: سيرفرات NVIDIA غالباً تمنع الطلبات المباشرة من المتصفح (CORS). إذا ظهرت رسالة "تعذر الاتصال" فعّل
+            خيار "عبر البروكسي" بالأسفل بعد نشر دالة Supabase المرفقة.
+          </p>
+        )}
+
+        <div>
+          <label className="text-xs text-gray-400 block mb-1">مفتاح API</label>
+          <div className="flex gap-2">
+            <input
+              type={showKey ? 'text' : 'password'}
+              value={saved.apiKey}
+              onChange={(e) => patchProvider(selected, { apiKey: e.target.value })}
+              placeholder={
+                selected === 'gemini' && !saved.apiKey && legacyGeminiKey
+                  ? 'يعمل حالياً بمفتاح Gemini المدمج — الصق مفتاحاً جديداً لاستبداله'
+                  : def.keyHint
+              }
+              className="flex-1 bg-black/50 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-mono text-white focus:outline-none focus:border-purple-400"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((s) => !s)}
+              className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-gray-200 shrink-0"
+              title={showKey ? 'إخفاء المفتاح' : 'إظهار المفتاح'}
+            >
+              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => patchProvider(selected, { apiKey: '' })}
+              className="p-2.5 rounded-xl bg-red-500/15 hover:bg-red-600 text-red-300 hover:text-white shrink-0"
+              title="مسح المفتاح"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label className="text-xs text-gray-400 block mb-1">
+            الموديل {def.defaultModel ? `(الافتراضي: ${def.defaultModel})` : ''}
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              list={`ai-models-${selected}`}
+              value={saved.model}
+              onChange={(e) => patchProvider(selected, { model: e.target.value })}
+              placeholder={def.defaultModel || 'اسم الموديل'}
+              className="flex-1 bg-black/50 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-mono text-white focus:outline-none focus:border-purple-400"
+            />
+            <datalist id={`ai-models-${selected}`}>
+              {modelOptions.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+            <button
+              type="button"
+              onClick={handleFetchModels}
+              disabled={loadingModels}
+              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
+              جلب الموديلات
+            </button>
+          </div>
+        </div>
+
+        <details className="text-xs text-gray-300" open={Boolean(def.custom)}>
+          <summary className="cursor-pointer text-gray-400 hover:text-white">إعدادات متقدمة</summary>
+          <div className="mt-2 space-y-3">
+            <div>
+              <label className="text-xs text-gray-400 block mb-1">
+                رابط الـ API {def.custom ? '(مطلوب، مثل http://localhost:11434/v1)' : '(اتركه فارغاً للافتراضي)'}
+              </label>
+              <input
+                type="text"
+                value={saved.baseUrl}
+                onChange={(e) => patchProvider(selected, { baseUrl: e.target.value })}
+                placeholder={def.baseUrl || 'https://.../v1'}
+                className="w-full bg-black/50 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-purple-400"
+              />
+            </div>
+
+            <label className={`flex items-center gap-2 ${hasProxy ? '' : 'opacity-50'}`}>
+              <input
+                type="checkbox"
+                checked={Boolean(saved.viaProxy)}
+                disabled={!hasProxy}
+                onChange={(e) => patchProvider(selected, { viaProxy: e.target.checked })}
+              />
+              <span>عبر البروكسي (يحل مشكلة CORS — يتطلب رابط البروكسي بالأسفل)</span>
+            </label>
+          </div>
+        </details>
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleTest}
+            disabled={testing}
+            className="px-4 py-2 rounded-xl font-bold text-xs sm:text-sm text-white flex items-center gap-2 transition disabled:opacity-50"
+            style={{ backgroundColor: accentColor }}
+          >
+            <Wifi className="w-4 h-4" />
+            {testing ? 'جاري الفحص...' : 'اختبار الاتصال'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              commit({ ...config, active: selected });
+              toast(`${def.name} هو المزوّد الرئيسي الآن`);
+            }}
+            disabled={config.active === selected}
+            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-xs sm:text-sm text-white flex items-center gap-2 transition disabled:opacity-50"
+          >
+            <Star className="w-4 h-4 text-amber-300" />
+            {config.active === selected ? 'المزوّد الرئيسي حالياً' : 'اجعله المزوّد الرئيسي'}
+          </button>
+        </div>
+
+        {result && result.pending && (
+          <p className="text-xs text-gray-300 bg-black/40 border border-white/10 rounded-xl p-3">
+            جاري اختبار اتصال تيتي بـ {def.name}...
+          </p>
+        )}
+        {result && !result.pending && result.ok && (
+          <p className="text-xs font-bold text-emerald-300 bg-black/40 border border-emerald-500/20 rounded-xl p-3 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            تم الربط بنجاح ({result.model} — {result.ms}ms): {result.text}
+          </p>
+        )}
+        {result && !result.pending && !result.ok && (
+          <p className="text-xs font-bold text-red-300 bg-black/40 border border-red-500/25 rounded-xl p-3">
+            ⚠️ {result.error}
+          </p>
+        )}
+      </div>
+
+      <div className="mt-4 space-y-3 border-t border-white/10 pt-4">
+        <label className="flex items-center gap-2 text-xs text-gray-200">
+          <input
+            type="checkbox"
+            checked={config.autoFallback !== false}
+            onChange={(e) => commit({ ...config, autoFallback: e.target.checked })}
+          />
+          <Layers className="w-4 h-4 text-purple-300" />
+          <span>تبديل تلقائي: إذا فشل المزوّد الرئيسي يجرب تيتي المزوّدين الآخرين الذين لديهم مفتاح</span>
+        </label>
+
+        <div>
+          <label className="text-xs text-gray-400 block mb-1">
+            رابط البروكسي (اختياري — دالة Supabase Edge Function باسم ai-proxy)
+          </label>
+          <input
+            type="text"
+            value={config.proxyUrl || ''}
+            onChange={(e) => commit({ ...config, proxyUrl: e.target.value })}
+            placeholder="https://xxxx.supabase.co/functions/v1/ai-proxy"
+            className="w-full bg-black/50 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-purple-400"
+          />
+        </div>
+
+        <p className="text-[11px] text-gray-400 leading-relaxed">
+          ⚠️ المفاتيح تُحفظ في متصفحك فقط (localStorage) ولا تُرسل إلا للمزوّد نفسه. لا تضع مفتاحاً ذا رصيد مفتوح داخل كود
+          الموقع العام؛ يراه كل من يفتح الموقع.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 3. CONSTANTS, EMBEDDED KEY, STORAGE KEYS & STRICT MEDIA NORMALIZER
 // ============================================================================
 const DEFAULT_TMDB_KEY = 'ed0a9e8e27ac279d7986435d51e6a5a6';
-
-// المفتاح المدمج الأساسي (يدعم مفاتيح AQ. الجديدة ومفاتيح AIzaSy القياسية)
 const EMBEDDED_GEMINI_API_KEY = 'AQ.Ab8RN6IATfOWrkX0jIrJF2EzQS_BCDzfMxIs3xnx892Qo_YJFA';
 
 const STORAGE_KEYS = {
@@ -384,7 +1433,7 @@ const INITIAL_CATALOG = [
 ].map(normalizeMediaItem);
 
 // ============================================================================
-// 2. STRICT ERROR BOUNDARIES
+// 4. STRICT ERROR BOUNDARIES
 // ============================================================================
 class AppErrorBoundary extends React.Component {
   constructor(props) {
@@ -492,7 +1541,7 @@ class PlayerErrorBoundary extends React.Component {
 }
 
 // ============================================================================
-// 3. DEVICE DETECTION & SUBTITLE CONVERSION UTILITIES
+// 5. DEVICE DETECTION & SUBTITLE CONVERSION UTILITIES
 // ============================================================================
 function detectDeviceInfo() {
   if (typeof navigator === 'undefined') {
@@ -582,76 +1631,21 @@ function formatTimeMMSS(sec) {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-function isStandardGeminiApiKey(key) {
-  if (typeof key !== 'string') return false;
-  const trimmed = key.trim();
-  // يدعم مفاتيح جوجل الجديدة (AQ.) والمفاتيح القياسية السابقة (AIza...)
-  return /^AQ\.[A-Za-z0-9_.-]{20,}$/.test(trimmed) || /^AIza[A-Za-z0-9_-]{25,}$/.test(trimmed);
-}
-
 // ============================================================================
-// 4. TITI ("تيتي") DUAL-MODE INTELLIGENT ENGINE (GEMINI LIVE + SMART FALLBACK)
+// 6. LOCAL SMART FALLBACK ENGINE (محرك تيتي المحلي الاحتياطي)
 // ============================================================================
-async function runTitiEngine({
-  mode, // 'public' | 'private_admin'
+async function runLocalTitiFallback({
+  mode,
   userMessage,
   sender,
-  contextSnapshot,
-  geminiApiKey
+  contextSnapshot
 }) {
   const isOwner = sender?.role === 'owner' && sender?.username?.toLowerCase() === 'azoz';
   const cleanPrompt = userMessage.replace(/@?تيتي/gi, '').trim();
-  const cleanKey = (geminiApiKey || '').trim();
-  const hasStandardKey = isStandardGeminiApiKey(cleanKey);
 
-  // MODE A: PUBLIC CHAT
   if (mode === 'public') {
-    const publicSystemPrompt = `
-أنت "تيتي" (Titi)، البوت الودود والمرح والذكي في الشات العام لمنصة البث السينمائي "Azozflix".
-شخصيتك في الشات العام:
-- خفيف دم، ودي، تمزح وتطقطق بأسلوب سعودي/عربي راقٍ ومضحك، وتحب الأفلام والمسلسلات وتقترح أعمال رهيبة من مكتبة المنصة.
-- مهم جداً: في الشات العام أنت لا تنفذ أي أوامر تعديل أو برمجة أو إدارة نهائياً.
-- إجمالي الأعمال المتوفرة حالياً في المنصة: ${contextSnapshot.totalMedia} عمل، ومن أبرزها: ${contextSnapshot.sampleTitles.join('، ')}.
-- اجعل ردك قصيراً، طبيعياً، ذكياً، ومرحاً بدون أي تكرار آلي.
-`;
-
-    if (hasStandardKey) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(cleanKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      text: `المتحدث: ${sender?.username || 'عضو'} (${isOwner ? 'المالك azoz' : 'عضو'})\nسياق الشات:\n${contextSnapshot.recentChat}\n\nالرسالة:\n${userMessage}`
-                    }
-                  ]
-                }
-              ],
-              systemInstruction: { parts: [{ text: publicSystemPrompt }] },
-              generationConfig: { temperature: 0.85 }
-            })
-          }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          const replyText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (replyText) {
-            return { steps: [], reply: replyText.trim(), action: 'NONE', payload: {} };
-          }
-        }
-      } catch {
-        // Fall back to witty local engine
-      }
-    }
-
     const lower = cleanPrompt.toLowerCase();
-    const titles = contextSnapshot.sampleTitles;
+    const titles = contextSnapshot.sampleTitles || [];
     const randomPick = titles[Math.floor(Math.random() * Math.max(titles.length, 1))] || 'Interstellar';
 
     if (/اصلح|صلح|عدل|غير|احذف|اضف|أضف|باند|حظر|ترقية|لون|ثيم/.test(lower)) {
@@ -704,7 +1698,6 @@ async function runTitiEngine({
     };
   }
 
-  // MODE B: TITI'S PRIVATE ROOM IN ADMIN DASHBOARD
   if (!isOwner) {
     return {
       steps: ['التحقق من هوية المرسل...'],
@@ -712,113 +1705,6 @@ async function runTitiEngine({
       action: 'NONE',
       payload: {}
     };
-  }
-
-  const privateSystemPrompt = `
-أنت "تيتي" (Titi)، المعماري الأعلى والمطور المطلق الصلاحيات (SYSTEM ROOT) داخل غرفتك الخاصة في لوحة إدارة منصة "Azozflix".
-المتحدث معك الآن هو المالك الوحيد للمنصة "azoz"، وأنت تفهم تلقائياً أن أي رسالة يرسلها في هذه الغرفة موجهة لك مباشرة بدون الحاجة لمنشن.
-أجب بذكاء وسلاسة وتنوع ولا تكرر نفس العبارة على الأسئلة المختلفة.
-
-حالة المنصة الحية الآن:
-- عدد الأعمال: ${contextSnapshot.totalMedia} (${contextSnapshot.moviesCount} فيلم، ${contextSnapshot.seriesCount} مسلسل).
-- الأعضاء المسجلون: ${contextSnapshot.usersSummary}.
-- الإضافات النشطة: ${contextSnapshot.activeAddonsCount}.
-- شريط الإعلان: "${contextSnapshot.announcement}".
-- اللون الأساسي: "${contextSnapshot.accentColor}" | الخلفية: "${contextSnapshot.bgColor}".
-
-أجب بصيغة JSON حصراً.
-`;
-
-  if (hasStandardKey) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(cleanKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: `سجل المحادثة السابقة في الغرفة الخاصة:\n${contextSnapshot.recentChat}\n\nأمر المالك azoz الحالي:\n${userMessage}`
-                  }
-                ]
-              }
-            ],
-            systemInstruction: { parts: [{ text: privateSystemPrompt }] },
-            generationConfig: {
-              temperature: 0.35,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: 'OBJECT',
-                properties: {
-                  steps: { type: 'ARRAY', items: { type: 'STRING' } },
-                  reply: { type: 'STRING' },
-                  action: {
-                    type: 'STRING',
-                    enum: [
-                      'NONE',
-                      'CUSTOM_DESIGN_IDEA',
-                      'IMPORT_TMDB_QUERY',
-                      'DELETE_MEDIA',
-                      'PIN_HERO',
-                      'ADD_CATEGORY',
-                      'DELETE_CATEGORY',
-                      'MANAGE_USER',
-                      'SET_ANNOUNCEMENT',
-                      'ADD_ADDON',
-                      'TEST_ADDONS',
-                      'FIX_PLAYER',
-                      'RESET_DESIGN'
-                    ]
-                  },
-                  payload: {
-                    type: 'OBJECT',
-                    properties: {
-                      accentColor: { type: 'STRING' },
-                      bgColor: { type: 'STRING' },
-                      surfaceColor: { type: 'STRING' },
-                      cardRadius: { type: 'STRING' },
-                      customCss: { type: 'STRING' },
-                      customHtml: { type: 'STRING' },
-                      tmdbQuery: { type: 'STRING' },
-                      targetTitle: { type: 'STRING' },
-                      mediaType: { type: 'STRING' },
-                      categoryName: { type: 'STRING' },
-                      userOp: { type: 'STRING' },
-                      targetUser: { type: 'STRING' },
-                      announcement: { type: 'STRING' },
-                      addonName: { type: 'STRING' },
-                      addonUrl: { type: 'STRING' }
-                    }
-                  }
-                },
-                required: ['steps', 'reply', 'action']
-              }
-            }
-          })
-        }
-      );
-
-      if (res.ok) {
-        const data = await res.json();
-        const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (raw) {
-          const cleanedJson = raw.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-          const parsed = JSON.parse(cleanedJson);
-          return {
-            steps: Array.isArray(parsed.steps) && parsed.steps.length ? parsed.steps : ['تحليل الفكرة وتنفيذها...'],
-            reply: parsed.reply || 'تم التنفيذ بنجاح يا azoz!',
-            action: parsed.action || 'NONE',
-            payload: parsed.payload || {}
-          };
-        }
-      }
-    } catch {
-      // Fall back to comprehensive built-in Root NLU Engine
-    }
   }
 
   const lower = userMessage.trim().toLowerCase();
@@ -1076,15 +1962,10 @@ async function runTitiEngine({
   }
 
   const cleanQ = userMessage.trim();
-  const keyNotice =
-    cleanKey && !hasStandardKey
-      ? ' (ملاحظة: صيغة المفتاح غير مكتملة — تأكد أن يبدأ بـ AQ. أو AIzaSy من Google AI Studio في تبويب الربط بالشبكة والتصميم).'
-      : '';
-
   const smartGeneralReplies = [
-    `سمّ يا azoz، بخصوص "${cleanQ}": أقدر أساعدك فيها أو أطبّقها لك مباشرة على واجهة Azozflix إذا تبي تعديل ألوان أو أقسام أو أعضاء أو إضافة أفلام من TMDB.${keyNotice}`,
-    `فهمت عليك يا azoz بخصوص "${cleanQ}". عطني الأمر التنفيذي الواضح لو تبي تغيير ثيم، إضافة عمل، إدارة الأعضاء، أو تعديل الإعلانات وأنفذه قدامك فوراً.${keyNotice}`,
-    `هلا بالمعزب azoz! بخصوص "${cleanQ}": الفكرة وصلت، وباستطاعتي تنفيذ التعديلات المتاحة على المنصة مباشرة أو مساعدتك في صياغة الأمر المطلوب.${keyNotice}`
+    `سمّ يا azoz، بخصوص "${cleanQ}": أقدر أساعدك فيها أو أطبّقها لك مباشرة على واجهة Azozflix إذا تبي تعديل ألوان أو أقسام أو أعضاء أو إضافة أفلام من TMDB.`,
+    `فهمت عليك يا azoz بخصوص "${cleanQ}". عطني الأمر التنفيذي الواضح لو تبي تغيير ثيم، إضافة عمل، إدارة الأعضاء، أو تعديل الإعلانات وأنفذه قدامك فوراً.`,
+    `هلا بالمعزب azoz! بخصوص "${cleanQ}": الفكرة وصلت، وباستطاعتي تنفيذ التعديلات المتاحة على المنصة مباشرة أو مساعدتك في صياغة الأمر المطلوب.`
   ];
 
   return {
@@ -1099,7 +1980,7 @@ async function runTitiEngine({
 }
 
 // ============================================================================
-// 5. UNIFIED AZOZFLIX HTML5 + HLS.JS + WEBVTT + WATCH TOGETHER PLAYER MODAL
+// 7. UNIFIED AZOZFLIX HTML5 + HLS.JS + WEBVTT + WATCH TOGETHER PLAYER MODAL
 // ============================================================================
 function MediaDetailAndPlayerModal({
   item,
@@ -1654,7 +2535,7 @@ function MediaDetailAndPlayerModal({
               className="p-2.5 rounded-xl bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 transition"
               aria-label="إغلاق"
             >
-              <X className="w-5 h-5" />
+              <span className="font-bold text-sm px-1">✕</span>
             </button>
           </div>
         </div>
@@ -2204,7 +3085,7 @@ function MediaDetailAndPlayerModal({
 }
 
 // ============================================================================
-// 6. MAIN AZOZFLIX APPLICATION COMPONENT
+// 8. MAIN AZOZFLIX APPLICATION COMPONENT
 // ============================================================================
 function AzozflixMain() {
   const [currentUser, setCurrentUser] = useState(() => {
@@ -2286,22 +3167,15 @@ function AzozflixMain() {
   });
 
   const [tmdbApiKey] = useState(DEFAULT_TMDB_KEY);
-  const [geminiApiKey, setGeminiApiKey] = useState(() => {
+  const [geminiApiKey] = useState(() => {
     try {
       return localStorage.getItem(STORAGE_KEYS.GEMINI_KEY) || EMBEDDED_GEMINI_API_KEY || '';
     } catch {
       return EMBEDDED_GEMINI_API_KEY || '';
     }
   });
-  const [geminiKeyDraft, setGeminiKeyDraft] = useState(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEYS.GEMINI_KEY) || EMBEDDED_GEMINI_API_KEY || '';
-    } catch {
-      return EMBEDDED_GEMINI_API_KEY || '';
-    }
-  });
-  const [testingGemini, setTestingGemini] = useState(false);
-  const [geminiTestResult, setGeminiTestResult] = useState('');
+
+  const aiStatus = useAiStatus({ legacyGeminiKey: geminiApiKey });
 
   const [addons, setAddons] = useState(() => {
     try {
@@ -2394,7 +3268,7 @@ function AzozflixMain() {
         sender: 'تيتي (المعماري الخارق 🤖)',
         role: 'ai',
         steps: ['تفعيل صلاحيات SYSTEM ROOT المطلقة للمالك azoz'],
-        text: 'هلا والله بقائد المنصة azoz! 👑 هذه غرفتي الخاصة في لوحة الإدارة — هنا ما تحتاج تناديني أو تمنشني أبداً، أي رسالة تكتبها هنا أعرف إنها موجهة لي مباشرة. معي صلاحيات كاملة على كل شبر بالموقع، وتقدر تحدث مفتاح Gemini السحابي (AQ. أو AIzaSy...) في تبويب "الربط بالشبكة والتصميم" أو تعطيني أمرك مباشرة الحين!',
+        text: 'هلا والله بقائد المنصة azoz! 👑 هذه غرفتي الخاصة في لوحة الإدارة — هنا ما تحتاج تناديني أو تمنشني أبداً، أي رسالة تكتبها هنا أعرف إنها موجهة لي مباشرة. معي صلاحيات كاملة على كل شبر بالموقع، وتقدر تربط أكثر من مزوّد ذكاء اصطناعي (Gemini / OpenAI / Claude / NVIDIA / Groq ...) في تبويب "الربط بالشبكة والتصميم" أو تعطيني أمرك مباشرة الحين!',
         timestamp: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' })
       }
     ];
@@ -2953,6 +3827,7 @@ function AzozflixMain() {
         userMessage: text,
         sender: currentUser,
         geminiApiKey,
+        fallback: runLocalTitiFallback,
         contextSnapshot: {
           totalMedia: catalog.length,
           moviesCount,
@@ -3052,6 +3927,7 @@ function AzozflixMain() {
           userMessage: text,
           sender: currentUser,
           geminiApiKey,
+          fallback: runLocalTitiFallback,
           contextSnapshot: {
             totalMedia: catalog.length,
             sampleTitles: catalog.slice(0, 8).map((c) => c.title),
@@ -3202,60 +4078,6 @@ function AzozflixMain() {
     showToast('تمت مشاركة العمل في الشات العام');
   };
 
-  const handleSaveAndTestGeminiKey = async () => {
-    const trimmed = geminiKeyDraft.trim();
-    setGeminiApiKey(trimmed);
-    try {
-      if (trimmed) {
-        localStorage.setItem(STORAGE_KEYS.GEMINI_KEY, trimmed);
-      } else {
-        localStorage.removeItem(STORAGE_KEYS.GEMINI_KEY);
-      }
-    } catch {
-      // ignore
-    }
-
-    if (!trimmed) {
-      setGeminiTestResult('تم مسح المفتاح — يعمل تيتي الآن بالوضع المحلي الذكي الاحتياطي.');
-      showToast('تم مسح مفتاح Gemini API');
-      return;
-    }
-
-    if (!isStandardGeminiApiKey(trimmed)) {
-      setGeminiTestResult(
-        '⚠️ صيغة المفتاح غير صحيحة. يجب أن يبدأ بـ AQ. أو AIza من Google AI Studio.'
-      );
-      showToast('صيغة المفتاح غير صحيحة');
-      return;
-    }
-
-    setTestingGemini(true);
-    setGeminiTestResult('جاري اختبار اتصال تيتي بسيرفرات Google Gemini...');
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(trimmed)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: 'قل تم الاتصال بنجاح بكلمة واحدة' }] }]
-          })
-        }
-      );
-      if (res.ok) {
-        setGeminiTestResult('✅ تم الربط بالشبكة بنجاح! تيتي يعمل الآن بكامل ذكائه السحابي الحي.');
-        showToast('تم ربط تيتي بالشبكة بنجاح 🟢');
-      } else {
-        const errData = await res.json().catch(() => null);
-        const errMsg = errData?.error?.message || `رمز الخطأ ${res.status}`;
-        setGeminiTestResult(`⚠️ رفض السيرفر المفتاح (${res.status}): ${errMsg}`);
-      }
-    } catch {
-      setGeminiTestResult('⚠️ تعذر الاتصال بالشبكة حالياً، تم حفظ المفتاح وسيعمل تلقائياً عند توفر الاتصال.');
-    }
-    setTestingGemini(false);
-  };
-
   const handleAuthSubmit = (e) => {
     e.preventDefault();
     setAuthMessage({ type: '', text: '' });
@@ -3393,7 +4215,6 @@ function AzozflixMain() {
 
   const isAdminOrOwner = currentUser && (currentUser.role === 'owner' || currentUser.role === 'admin');
   const isOwnerUser = currentUser && currentUser.role === 'owner' && currentUser.username.toLowerCase() === 'azoz';
-  const isGeminiLiveConnected = isStandardGeminiApiKey(geminiApiKey);
 
   const handleTmdbSearch = async (e) => {
     e.preventDefault();
@@ -3630,7 +4451,7 @@ function AzozflixMain() {
           <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-emerald-200">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
             <span>
-              جلسة مشاهدة جماعية نشطة الآن بقيادة <strong>{watchParty.hostUsername}</strong>: &quot;{watchParty.mediaTitle}&quot;
+              جلسة مشاهدة جماعية نشطة الآن بقيادة <strong>{watchParty.hostUsername}</strong>: "{watchParty.mediaTitle}"
             </span>
           </div>
           <button
@@ -4221,7 +5042,7 @@ function AzozflixMain() {
                   <span className="text-gray-300">{replyingTo.text}</span>
                 </div>
                 <button onClick={() => setReplyingTo(null)} className="text-gray-400 hover:text-white">
-                  <X className="w-4 h-4" />
+                  ✕
                 </button>
               </div>
             )}
@@ -4348,20 +5169,20 @@ function AzozflixMain() {
                   <button
                     onClick={() => setAdminTab('design')}
                     className={`px-3 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 border transition ${
-                      isGeminiLiveConnected
+                      aiStatus.connected
                         ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                         : 'bg-amber-500/15 border-amber-500/30 text-amber-300 hover:bg-amber-500/25'
                     }`}
                   >
-                    {isGeminiLiveConnected ? (
+                    {aiStatus.connected ? (
                       <>
                         <Wifi className="w-3.5 h-3.5" />
-                        متصل بالشبكة — Gemini Live 🟢
+                        متصل — {aiStatus.providerName} 🟢
                       </>
                     ) : (
                       <>
                         <WifiOff className="w-3.5 h-3.5" />
-                        وضع محلي ذكي 🟡 (اضغط لإعداد مفتاح AQ. أو AIzaSy)
+                        وضع محلي ذكي 🟡 (اضغط لإعداد المزوّدين)
                       </>
                     )}
                   </button>
@@ -4467,56 +5288,11 @@ function AzozflixMain() {
 
             {adminTab === 'design' && (
               <div className="space-y-8">
-                <div className="bg-gradient-to-l from-purple-950/40 via-black/40 to-black/40 border border-purple-500/30 rounded-2xl p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <h3 className="text-base font-bold text-white flex items-center gap-2">
-                      <Key className="w-5 h-5 text-purple-400" />
-                      ربط تيتي بالشبكة (مفتاح Google Gemini API)
-                    </h3>
-                    <span
-                      className={`px-3 py-1 rounded-full text-xs font-bold ${
-                        isGeminiLiveConnected
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                          : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                      }`}
-                    >
-                      {isGeminiLiveConnected ? 'متصل بالشبكة — Gemini Live 🟢' : 'وضع محلي ذكي 🟡'}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-gray-300 mb-4 leading-relaxed">
-                    لجعل <strong>تيتي</strong> يتصل بسيرفرات Google Gemini REST API مباشرة، استخرج مفتاح يبدأ بـ{' '}
-                    <span className="text-sky-400 font-mono">AQ.</span> أو{' '}
-                    <span className="text-sky-400 font-mono">AIzaSy</span> من{' '}
-                    <span className="text-sky-400 font-mono">aistudio.google.com</span> والصقه هنا:
-                  </p>
-
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="password"
-                      value={geminiKeyDraft}
-                      onChange={(e) => setGeminiKeyDraft(e.target.value)}
-                      placeholder="AQ.... أو AIzaSy..."
-                      className="flex-1 bg-black/50 border border-white/15 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-mono text-white focus:outline-none focus:border-purple-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleSaveAndTestGeminiKey}
-                      disabled={testingGemini}
-                      className="px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm text-white flex items-center justify-center gap-2 transition"
-                      style={{ backgroundColor: theme.accentColor }}
-                    >
-                      <Wifi className="w-4 h-4" />
-                      {testingGemini ? 'جاري الفحص...' : 'حفظ وربط تيتي بالشبكة'}
-                    </button>
-                  </div>
-
-                  {geminiTestResult && (
-                    <p className="mt-3 text-xs font-bold text-emerald-300 bg-black/40 border border-white/10 rounded-xl p-3">
-                      {geminiTestResult}
-                    </p>
-                  )}
-                </div>
+                <AiProviderPanel
+                  accentColor={theme.accentColor}
+                  showToast={showToast}
+                  legacyGeminiKey={geminiApiKey}
+                />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div className="space-y-4">
@@ -4574,7 +5350,7 @@ function AzozflixMain() {
                       </h3>
                       <p className="text-xs text-gray-300 leading-relaxed mb-4">
                         • <strong>لأجهزة iPhone:</strong> افتح المنصة في متصفح Safari ثم اضغط زر المشاركة
-                        واختر &quot;إضافة إلى الشاشة الرئيسية&quot; لتعمل كتطبيق كامل بدون شريط متصفح.
+                        واختر "إضافة إلى الشاشة الرئيسية" لتعمل كتطبيق كامل بدون شريط متصفح.
                         <br />
                         <br />• <strong>لشاشات LG webOS الذكية:</strong> قم بتحميل ملف التعريف الرسمي
                         <code className="text-sky-400 mx-1">appinfo.json</code> لتثبيت المنصة عبر وضع
@@ -4833,7 +5609,7 @@ function AzozflixMain() {
               onClick={() => setAuthModalOpen(false)}
               className="absolute top-5 left-5 p-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-400"
             >
-              <X className="w-5 h-5" />
+              ✕
             </button>
 
             <h2 className="text-xl font-black mb-1">
@@ -4866,7 +5642,7 @@ function AzozflixMain() {
                 />
               </div>
 
-              {authMode === 'signup' && (
+              {authMode === 'register' && (
                 <div>
                   <label className="text-xs text-gray-300 block mb-1">تأكيد كلمة المرور</label>
                   <input
@@ -4880,7 +5656,7 @@ function AzozflixMain() {
 
               {authMessage.text && (
                 <div
-                  className={`p-3 rounded-xl text-xs font-bold ${
+                  className={`p-3 rounded-xl text-xs font-semibold ${
                     authMessage.type === 'error'
                       ? 'bg-red-500/20 text-red-300 border border-red-500/30'
                       : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
@@ -4892,7 +5668,7 @@ function AzozflixMain() {
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl font-bold text-sm text-white shadow-lg transition"
+                className="w-full py-3 rounded-xl font-bold text-sm text-white transition"
                 style={{ backgroundColor: theme.accentColor }}
               >
                 {authMode === 'login' ? 'دخول' : 'إرسال طلب التسجيل'}
@@ -4902,12 +5678,14 @@ function AzozflixMain() {
             <div className="mt-5 text-center">
               <button
                 onClick={() => {
-                  setAuthMode(authMode === 'login' ? 'signup' : 'login');
+                  setAuthMode(authMode === 'login' ? 'register' : 'login');
                   setAuthMessage({ type: '', text: '' });
                 }}
-                className="text-xs text-gray-300 hover:text-white underline"
+                className="text-xs text-gray-400 hover:text-white underline"
               >
-                {authMode === 'login' ? 'ليس لديك حساب؟ أنشئ عضوية جديدة' : 'لديك حساب بالفعل؟ سجل الدخول'}
+                {authMode === 'login'
+                  ? 'ليس لديك حساب؟ سجل عضوية جديدة'
+                  : 'لديك حساب بالفعل؟ سجل الدخول'}
               </button>
             </div>
           </div>
@@ -4921,38 +5699,53 @@ function AzozflixMain() {
               onClick={() => setProfileModalOpen(false)}
               className="absolute top-5 left-5 p-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-400"
             >
-              <X className="w-5 h-5" />
+              ✕
             </button>
 
-            <div className="text-center mb-6">
-              <div className="w-20 h-20 rounded-2xl mx-auto mb-3 overflow-hidden bg-white/10 border border-white/20 flex items-center justify-center">
+            <h3 className="text-lg font-bold mb-4">إعدادات الملف الشخصي</h3>
+
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
                 {currentUser.avatar ? (
                   <img src={currentUser.avatar} alt="" className="w-full h-full object-cover" />
                 ) : (
-                  <User className="w-10 h-10 text-gray-300" />
+                  <User className="w-10 h-10 text-gray-400" />
                 )}
               </div>
-              <h3 className="text-lg font-bold">{currentUser.username}</h3>
-              <p className="text-xs text-gray-400">إعدادات الملف الشخصي الموحد</p>
+              <div>
+                <div className="font-bold text-base">{currentUser.username}</div>
+                <div className="text-xs text-gray-400 mb-2">الجهاز: {activeDeviceInfo.label}</div>
 
-              {activeDeviceInfo.isMobile && (
-                <label className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer transition">
-                  <Upload className="w-3.5 h-3.5 text-sky-400" />
-                  تغيير الصورة من الاستوديو
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleMobileAvatarUpload}
-                    className="hidden"
-                  />
-                </label>
-              )}
+                {activeDeviceInfo.isMobile ? (
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    تغيير الصورة (من الجوال)
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleMobileAvatarUpload}
+                      className="hidden"
+                    />
+                  </label>
+                ) : (
+                  <span className="text-[11px] text-amber-300/90 block">
+                    تغيير الصورة الشخصية متاح حصرياً عبر تطبيق الجوال (iPhone / Android)
+                  </span>
+                )}
+              </div>
             </div>
 
-            <div className="space-y-3 border-t border-white/10 pt-4">
-              <label className="text-xs text-gray-300 block font-bold">
-                قفل الملف الشخصي برمز PIN (4 أرقام اختيارية)
-              </label>
+            <div className="bg-black/40 border border-white/10 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-amber-400" />
+                  قفل الملف الشخصي برمز PIN (4 أرقام)
+                </span>
+                <span className="text-[11px] text-emerald-400">
+                  {currentUser.pin ? 'مفعّل' : 'غير مفعّل'}
+                </span>
+              </div>
+
               <div className="flex gap-2">
                 <input
                   type="password"
@@ -4960,12 +5753,12 @@ function AzozflixMain() {
                   inputMode="numeric"
                   value={newPinInput}
                   onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder={currentUser.pin ? 'رمز جديد أو اتركه فارغاً للإلغاء' : 'أدخل 4 أرقام'}
-                  className="flex-1 bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                  placeholder="أدخل 4 أرقام أو اتركه فارغاً للإلغاء"
+                  className="flex-1 bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
                 />
                 <button
                   onClick={handleSaveProfilePin}
-                  className="px-4 py-2.5 rounded-xl font-bold text-xs text-white"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white"
                   style={{ backgroundColor: theme.accentColor }}
                 >
                   حفظ
@@ -4993,7 +5786,11 @@ function AzozflixMain() {
             onEndWatchParty={handleEndWatchParty}
             chatMessages={chatMessages}
             onQuickSendChatMessage={handleQuickSendFromPlayer}
-            onRequireAuth={() => setAuthModalOpen(true)}
+            onRequireAuth={() => {
+              setSelectedMedia(null);
+              setAuthMode('login');
+              setAuthModalOpen(true);
+            }}
           />
         </PlayerErrorBoundary>
       )}
