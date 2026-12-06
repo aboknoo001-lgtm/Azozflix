@@ -3922,17 +3922,22 @@ function AzozflixMain() {
     if (isCallingTiti) {
       setPublicTitiTyping(true);
       try {
-        const recentChat = chatMessages
+    const recentChat = chatMessages
           .slice(-6)
           .map((m) => `${m.sender}: ${m.text}`)
           .join('\n');
 
-        const aiResponse = await runTitiEngine({
+                const aiResponse = await runTitiEngine({
           mode: 'public',
           userMessage: text,
           sender: currentUser,
           geminiApiKey,
-          fallback: runLocalTitiFallback,
+          fallback: async () => ({
+            steps: [],
+            reply: '⚠️ غير متصل بشبكة Gemini حالياً، ما أقدر أرد من الوضع المحلي حسب طلبك.',
+            action: 'NONE',
+            payload: {}
+          }),
           contextSnapshot: {
             totalMedia: catalog.length,
             sampleTitles: catalog.slice(0, 8).map((c) => c.title),
