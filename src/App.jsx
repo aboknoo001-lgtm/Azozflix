@@ -3827,7 +3827,12 @@ function AzozflixMain() {
         userMessage: text,
         sender: currentUser,
         geminiApiKey,
-        fallback: runLocalTitiFallback,
+        fallback: async () => ({
+          steps: ['فحص الاتصال بشبكة Gemini...'],
+          reply: '⚠️ غير متصل بشبكة Gemini حالياً (السيرفر مضغوط أو الاتصال منقطع). تم إيقاف الوضع المحلي حسب طلبك.',
+          action: 'NONE',
+          payload: {}
+        }),
         contextSnapshot: {
           totalMedia: catalog.length,
           moviesCount,
