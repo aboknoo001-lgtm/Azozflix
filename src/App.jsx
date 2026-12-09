@@ -14,6 +14,7 @@ import {
 // 1. TITI AI MULTI-PROVIDER ENGINE (دمج titiAi)
 // ============================================================================
 export const AI_CONFIG_STORAGE_KEY = 'azozflix_ai_config_v7';
+export const AI_STATUS_STORAGE_KEY = 'azozflix_ai_test_results_v1';
 export const AI_CONFIG_EVENT = 'azozflix-ai-config-changed';
 
 const REQUEST_TIMEOUT_MS = 20000;
@@ -194,6 +195,42 @@ export function saveAiConfig(cfg) {
     }
   } catch {
     // ignore storage errors
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(AI_CONFIG_EVENT));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadAiTestResults() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = JSON.parse(localStorage.getItem(AI_STATUS_STORAGE_KEY) || '{}');
+      return raw && typeof raw === 'object' ? raw : {};
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function saveAiTestResult(providerId, result) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prev = loadAiTestResults();
+      localStorage.setItem(
+        AI_STATUS_STORAGE_KEY,
+        JSON.stringify({
+          ...prev,
+          [providerId]: { ...result, testedAt: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) }
+        })
+      );
+    }
+  } catch {
+    // ignore
   }
   try {
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
@@ -440,7 +477,9 @@ async function callProvider(info, { system, user, json, temperature }, proxyUrl)
 export async function testProvider(cfg, id) {
   const info = providerInfo(cfg, id);
   if (!isUsable(info)) {
-    return { ok: false, error: 'أدخل المفتاح (واسم الموديل / الرابط للمزوّد المخصص) أولاً' };
+    const res = { ok: false, error: 'أدخل المفتاح (واسم الموديل / الرابط للمزوّد المخصص) أولاً' };
+    saveAiTestResult(id, res);
+    return res;
   }
   const started = Date.now();
   try {
@@ -449,9 +488,13 @@ export async function testProvider(cfg, id) {
       { system: '', user: 'قل تم الاتصال بنجاح بكلمة واحدة', json: false, temperature: undefined },
       cfg.proxyUrl
     );
-    return { ok: true, text: shorten(text, 80), ms: Date.now() - started, model: info.model };
+    const res = { ok: true, text: shorten(text, 80), ms: Date.now() - started, model: info.model };
+    saveAiTestResult(id, res);
+    return res;
   } catch (e) {
-    return { ok: false, error: e && e.message ? e.message : 'فشل الاتصال' };
+    const res = { ok: false, error: e && e.message ? e.message : 'فشل الاتصال', model: info.model };
+    saveAiTestResult(id, res);
+    return res;
   }
 }
 
@@ -667,18 +710,26 @@ export async function runTitiEngine(args) {
         { system, user, json: !isPublic, temperature: isPublic ? 0.85 : 0.35 },
         cfg.proxyUrl
       );
+      saveAiTestResult(info.id, {
+        ok: true,
+        text: 'رد فعلي ناجح',
+        ms: 0,
+        model: info.model
+      });
 
       if (isPublic) {
-        return { steps: [], reply: text.slice(0, 1200), action: 'NONE', payload: {}, provider: info.id };
+        return { steps: [], reply: text.slice(0, 1200), action: 'NONE', payload: {}, provider: info.id, providerName: info.name };
       }
 
       const result = sanitizePrivateResult(extractJson(text), text);
       if (failures.length > 0) {
         result.steps = [`↪️ تعذّر ${failures.map((f) => f.name).join(' و ')} — أجاب ${info.name} بدلاً منه`, ...result.steps];
       }
-      return { ...result, provider: info.id };
+      return { ...result, provider: info.id, providerName: info.name };
     } catch (e) {
-      failures.push({ name: info.name, message: e && e.message ? e.message : 'خطأ غير معروف' });
+      const errMsg = e && e.message ? e.message : 'خطأ غير معروف';
+      saveAiTestResult(info.id, { ok: false, error: errMsg, model: info.model });
+      failures.push({ name: info.name, message: errMsg });
     }
   }
 
@@ -711,11 +762,41 @@ export function useAiStatus({ legacyGeminiKey = '' } = {}) {
   }, []);
 
   const cfg = resolveConfig(loadAiConfig(), { legacyGeminiKey });
+  const testResults = loadAiTestResults();
+  const activeInfo = providerInfo(cfg, cfg.active);
+  const activeTest = activeInfo ? testResults[activeInfo.id] : null;
   const chain = getChain(cfg);
+  const testedOkProvider = chain.find((item) => testResults[item.id] && testResults[item.id].ok === true);
+
+  let state = 'unconfigured';
+  let label = 'لم يُختبر / غير مضبوط';
+  let providerName = activeInfo ? activeInfo.name : '';
+
+  if (activeTest && activeTest.ok === true && activeInfo) {
+    state = 'connected';
+    label = `متصل — ${activeInfo.name}`;
+    providerName = activeInfo.name;
+  } else if (testedOkProvider) {
+    state = 'connected';
+    label = `متصل (احتياطي) — ${testedOkProvider.name}`;
+    providerName = testedOkProvider.name;
+  } else if (activeTest && activeTest.ok === false && activeInfo) {
+    state = 'failed';
+    label = `فشل الاتصال — ${activeInfo.name}`;
+    providerName = activeInfo.name;
+  } else if (isUsable(activeInfo)) {
+    state = 'configured_untested';
+    label = `مضبوط (لم يُختبر) — ${activeInfo.name}`;
+    providerName = activeInfo.name;
+  }
+
   return {
-    connected: chain.length > 0,
-    providerName: chain[0] ? chain[0].name : '',
-    providerCount: chain.length
+    state,
+    label,
+    connected: state === 'connected',
+    providerName,
+    providerCount: chain.length,
+    lastResult: activeTest || null
   };
 }
 
@@ -726,7 +807,7 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
   const [quickKey, setQuickKey] = useState('');
   const [quickMsg, setQuickMsg] = useState('');
   const [testing, setTesting] = useState(false);
-  const [results, setResults] = useState({});
+  const [results, setResults] = useState(() => loadAiTestResults());
   const [modelLists, setModelLists] = useState({});
   const [loadingModels, setLoadingModels] = useState(false);
 
@@ -747,8 +828,7 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
   };
 
   const resolved = resolveConfig(config, { legacyGeminiKey });
-  const chain = getChain(resolved);
-  const connected = chain.length > 0;
+  const aiStatus = useAiStatus({ legacyGeminiKey });
   const def = PROVIDER_MAP[selected];
   const saved = config.providers[selected] || { apiKey: '', model: '', baseUrl: '', viaProxy: false };
   const result = results[selected];
@@ -774,7 +854,7 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
     });
     setSelected(id);
     setQuickKey('');
-    setQuickMsg(`✅ تم التعرف على المفتاح: ${PROVIDER_MAP[id].name} — صار هو المزوّد الرئيسي. اضغط "اختبار الاتصال" للتأكد.`);
+    setQuickMsg(`✅ تم حفظ مفتاح ${PROVIDER_MAP[id].name} — الحالة حالياً "مضبوط (لم يُختبر)". اضغط "اختبار الاتصال" للتحقق الفعلي.`);
     toast(`تم حفظ مفتاح ${PROVIDER_MAP[id].name}`);
   };
 
@@ -782,9 +862,10 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
     setTesting(true);
     setResults((prev) => ({ ...prev, [selected]: { pending: true } }));
     const r = await testProvider(resolved, selected);
-    setResults((prev) => ({ ...prev, [selected]: r }));
+    const updated = loadAiTestResults();
+    setResults(updated);
     setTesting(false);
-    toast(r.ok ? `✅ ${def.name} يعمل` : `⚠️ ${def.name}: فشل الاتصال`);
+    toast(r.ok ? `✅ ${def.name} متصل` : `⚠️ ${def.name}: فشل الاتصال`);
   };
 
   const handleFetchModels = async () => {
@@ -810,19 +891,23 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
         </h3>
         <span
           className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 ${
-            connected
+            aiStatus.state === 'connected'
               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+              : aiStatus.state === 'failed'
+              ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+              : aiStatus.state === 'configured_untested'
+              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
               : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
           }`}
         >
-          {connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-          {connected ? `متصل — ${chain[0].name} 🟢` : 'وضع محلي ذكي 🟡'}
+          {aiStatus.state === 'connected' ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+          {aiStatus.label}
         </span>
       </div>
 
       <p className="text-xs text-gray-300 mb-3 leading-relaxed">
         الصق أي مفتاح API هنا (OpenAI، NVIDIA، Claude، Gemini، Groq، OpenRouter، DeepSeek ...) وسيتعرف تيتي على المزوّد
-        تلقائياً ويبدأ العمل به.
+        تلقائياً، ثم استخدم «اختبار الاتصال» للتحقق الفعلي من نجاح الطلب.
       </p>
 
       <div className="flex flex-col sm:flex-row gap-2 mb-2">
@@ -854,6 +939,15 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
         {PROVIDERS.map((p) => {
           const isSel = selected === p.id;
           const isActive = config.active === p.id;
+          const pRes = results[p.id];
+          const dotClass =
+            pRes && pRes.ok === true
+              ? 'bg-emerald-400'
+              : pRes && pRes.ok === false
+              ? 'bg-red-400'
+              : hasKey(p.id)
+              ? 'bg-sky-400'
+              : 'bg-gray-600';
           return (
             <button
               key={p.id}
@@ -864,7 +958,7 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
               }`}
               style={isSel ? { backgroundColor: accentColor } : {}}
             >
-              <span className={`w-2 h-2 rounded-full ${hasKey(p.id) ? 'bg-emerald-400' : 'bg-gray-600'}`} />
+              <span className={`w-2 h-2 rounded-full ${dotClass}`} />
               {p.name}
               {isActive && <Star className="w-3 h-3 fill-current text-amber-300" />}
             </button>
@@ -1019,12 +1113,12 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
         {result && !result.pending && result.ok && (
           <p className="text-xs font-bold text-emerald-300 bg-black/40 border border-emerald-500/20 rounded-xl p-3 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            تم الربط بنجاح ({result.model} — {result.ms}ms): {result.text}
+            متصل ({result.model} — {result.ms}ms{result.testedAt ? ` — ${result.testedAt}` : ''}): {result.text}
           </p>
         )}
         {result && !result.pending && !result.ok && (
           <p className="text-xs font-bold text-red-300 bg-black/40 border border-red-500/25 rounded-xl p-3">
-            ⚠️ {result.error}
+            ⚠️ فشل الاتصال{result.testedAt ? ` (${result.testedAt})` : ''}: {result.error}
           </p>
         )}
       </div>
@@ -1067,6 +1161,7 @@ export function AiProviderPanel({ accentColor = '#e50914', showToast, legacyGemi
 // ============================================================================
 const DEFAULT_TMDB_KEY = 'ed0a9e8e27ac279d7986435d51e6a5a6';
 const EMBEDDED_GEMINI_API_KEY = 'AQ.Ab8RN6IATfOWrkX0jIrJF2EzQS_BCDzfMxIs3xnx892Qo_YJFA';
+const DEMO_PLAYER_STREAM_URL = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
 
 const STORAGE_KEYS = {
   SESSION: 'azozflix_session_v6',
@@ -1256,10 +1351,13 @@ function normalizeMediaItem(raw) {
     }
   }
 
+  const rawImdb = String(item.imdbId || item.imdb_id || '').trim();
+  const validImdb = /^tt\d+$/i.test(rawImdb) ? rawImdb : '';
+
   return {
     id: String(item.id || `media-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
     tmdbId: item.tmdbId || item.id || '',
-    imdbId: String(item.imdbId || item.imdb_id || (type === 'movie' ? 'tt1375666' : 'tt0903747')),
+    imdbId: validImdb,
     title,
     originalTitle,
     type,
@@ -1292,13 +1390,7 @@ const INITIAL_CATALOG = [
     rating: '8.8',
     imdbId: 'tt1375666',
     subCategory: 'خيال علمي',
-    customStreams: [
-      {
-        label: 'سيرفر Azozflix المباشر (1080p HLS)',
-        url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-        quality: '1080p'
-      }
-    ]
+    customStreams: []
   },
   {
     id: 'tmdb-157336',
@@ -1313,13 +1405,7 @@ const INITIAL_CATALOG = [
     rating: '8.7',
     imdbId: 'tt0816692',
     subCategory: 'خيال علمي',
-    customStreams: [
-      {
-        label: 'سيرفر Azozflix فائق الجودة (1080p)',
-        url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-        quality: '1080p'
-      }
-    ]
+    customStreams: []
   },
   {
     id: 'tmdb-155',
@@ -1374,13 +1460,7 @@ const INITIAL_CATALOG = [
         }))
       }
     ],
-    customStreams: [
-      {
-        label: 'سيرفر Azozflix المباشر (1080p)',
-        url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-        quality: '1080p'
-      }
-    ]
+    customStreams: []
   },
   {
     id: 'tmdb-1396',
@@ -2008,6 +2088,8 @@ function MediaDetailAndPlayerModal({
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [selectedEpisode, setSelectedEpisode] = useState(1);
   const [streams, setStreams] = useState([]);
+  const [addonReports, setAddonReports] = useState([]);
+  const [showDemoInList, setShowDemoInList] = useState(false);
   const [loadingStreams, setLoadingStreams] = useState(false);
   const [activeStreamUrl, setActiveStreamUrl] = useState('');
   const [activeStreamLabel, setActiveStreamLabel] = useState('');
@@ -2097,17 +2179,26 @@ function MediaDetailAndPlayerModal({
   const fetchAddonStreams = useCallback(async () => {
     setLoadingStreams(true);
     setPlayerError('');
-    const collected = [];
+    setAddonReports([]);
 
+    const collected = [];
     if (Array.isArray(safeItem.customStreams)) {
       safeItem.customStreams.forEach((cs, idx) => {
-        collected.push({
-          id: `custom-${idx}`,
-          addon: 'Azozflix Direct',
-          title: cs.label || `سيرفر مخصص ${idx + 1}`,
-          url: cs.url
-        });
+        if (cs && typeof cs.url === 'string' && cs.url.startsWith('http')) {
+          collected.push({
+            id: `custom-${idx}`,
+            addon: 'Azozflix Direct',
+            title: cs.label || `سيرفر مخصص ${idx + 1}`,
+            url: cs.url
+          });
+        }
       });
+    }
+
+    if (!safeItem.imdbId) {
+      setStreams(collected);
+      setLoadingStreams(false);
+      return;
     }
 
     const activeAddons = (Array.isArray(addons) ? addons : []).filter(
@@ -2124,48 +2215,71 @@ function MediaDetailAndPlayerModal({
         `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
         `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`
       ];
+      let lastStatus = 0;
+      let lastError = 'تعذر الوصول إلى الإضافة';
+
       for (const candidate of candidates) {
         try {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 5000);
           const res = await fetch(candidate, { signal: controller.signal });
           clearTimeout(timeout);
+          lastStatus = res.status;
           if (res.ok) {
             const data = await res.json();
-            if (data && Array.isArray(data.streams)) return data.streams;
+            if (data && Array.isArray(data.streams)) {
+              return { ok: true, status: res.status, rawStreams: data.streams, error: '' };
+            }
+            return { ok: true, status: res.status, rawStreams: [], error: 'بنية استجابة بلا streams' };
           }
-        } catch {
-          // Try next proxy
+          lastError = `رمز HTTP ${res.status}`;
+        } catch (err) {
+          lastError = err?.name === 'AbortError' ? 'انتهت المهلة (5s)' : 'خطأ شبكة أو CORS';
         }
       }
-      return [];
+      return { ok: false, status: lastStatus, rawStreams: [], error: lastError };
     };
 
-    await Promise.all(
+    const reports = await Promise.all(
       activeAddons.map(async (addon) => {
         const baseUrl = addon.url.replace(/\/manifest\.json\/?$/i, '');
         const fullUrl = `${baseUrl}/${endpointPath}`;
-        const addonStreams = await fetchWithProxies(fullUrl);
-        addonStreams.forEach((st, idx) => {
-          if (st && typeof st.url === 'string' && st.url.startsWith('http')) {
-            collected.push({
-              id: `${addon.id}-${idx}`,
-              addon: addon.name || 'Stremio Addon',
-              title: st.title || st.name || `${addon.name} #${idx + 1}`,
-              url: st.url
-            });
-          }
-        });
+        const outcome = await fetchWithProxies(fullUrl);
+        let playableCount = 0;
+
+        if (outcome.ok) {
+          outcome.rawStreams.forEach((st, idx) => {
+            if (st && typeof st.url === 'string' && /^https?:\/\//i.test(st.url.trim())) {
+              playableCount += 1;
+              collected.push({
+                id: `${addon.id}-${idx}`,
+                addon: addon.name || 'Stremio Addon',
+                title: st.title || st.name || `${addon.name} #${idx + 1}`,
+                url: st.url.trim()
+              });
+            }
+          });
+        }
+
+        return {
+          id: addon.id,
+          name: addon.name || 'Stremio Addon',
+          connected: outcome.ok,
+          status: outcome.status,
+          totalFound: outcome.rawStreams.length,
+          playableCount,
+          error: outcome.ok
+            ? outcome.rawStreams.length === 0
+              ? 'لا توجد نتائج لهذا العمل'
+              : playableCount === 0
+              ? `أعاد ${outcome.rawStreams.length} نتيجة بدون رابط مباشر (infoHash/غير مباشر)`
+              : ''
+            : outcome.error
+        };
       })
     );
 
-    collected.push({
-      id: 'azoz-demo-hls',
-      addon: 'Azozflix Cloud',
-      title: 'سيرفر البث السريع الاحتياطي (HLS 1080p)',
-      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'
-    });
-
+    setAddonReports(reports);
     setStreams(collected);
     if (collected.length > 0 && !activeStreamUrl) {
       setActiveStreamUrl(collected[0].url);
@@ -2175,6 +2289,10 @@ function MediaDetailAndPlayerModal({
   }, [safeItem, addons, selectedSeason, selectedEpisode, activeStreamUrl]);
 
   const fetchArabicSubtitles = useCallback(async () => {
+    if (!safeItem.imdbId) {
+      setSubtitleName('ترجمة تلقائية تتطلب معرّف IMDb');
+      return;
+    }
     setLoadingSubs(true);
     try {
       const subPath =
@@ -2287,7 +2405,7 @@ function MediaDetailAndPlayerModal({
           } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
             hls.recoverMediaError();
           } else {
-            setPlayerError('تعذر تشغيل هذا الرابط. اختر سيرفراً بديلاً بالأسفل.');
+            setPlayerError('تعذر تشغيل هذا الرابط. اختر سيرفراً بديلاً أو استخدم «اختبار المشغل».');
             hls.destroy();
           }
         }
@@ -2467,6 +2585,13 @@ function MediaDetailAndPlayerModal({
     setCustomUrlInput('');
   };
 
+  const handleRunPlayerTest = () => {
+    setShowDemoInList(true);
+    setActiveStreamUrl(DEMO_PLAYER_STREAM_URL);
+    setActiveStreamLabel('اختبار المشغل (فيديو تجريبي HLS)');
+    setPlayerError('');
+  };
+
   return (
     <div
       dir="rtl"
@@ -2503,6 +2628,14 @@ function MediaDetailAndPlayerModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleRunPlayerTest}
+              className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-xs font-bold text-amber-200 transition"
+            >
+              اختبار المشغل
+            </button>
+
             {isPartyHost ? (
               <button
                 onClick={onEndWatchParty}
@@ -2539,6 +2672,13 @@ function MediaDetailAndPlayerModal({
             </button>
           </div>
         </div>
+
+        {!safeItem.imdbId && (
+          <div className="mb-4 rounded-2xl p-3 sm:px-4 border bg-amber-950/50 border-amber-500/40 text-xs sm:text-sm font-bold text-amber-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>معرّف IMDb غير متوفر لهذا العمل — تم إيقاف طلب إضافات Stremio حتى لا تُجلب نتائج لعمل آخر. يمكنك إضافة رابط بث مباشر يدوياً أو استخدام «اختبار المشغل».</span>
+          </div>
+        )}
 
         {isPartyActiveForThisMedia && (
           <div
@@ -2598,7 +2738,7 @@ function MediaDetailAndPlayerModal({
                 }
               }}
               onError={() =>
-                setPlayerError('تعذر تحميل الفيديو من المصدر الحالي. اختر سيرفراً بديلاً بالأسفل.')
+                setPlayerError('تعذر تحميل الفيديو من المصدر الحالي. اختر سيرفراً بديلاً أو استخدم «اختبار المشغل».')
               }
             >
               {vttBlobUrl && (
@@ -2690,15 +2830,11 @@ function MediaDetailAndPlayerModal({
                 <AlertTriangle className="w-10 h-10 text-amber-400 mb-2" />
                 <p className="text-sm sm:text-base font-bold text-white mb-3">{playerError}</p>
                 <button
-                  onClick={() => {
-                    setActiveStreamUrl('https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8');
-                    setActiveStreamLabel('سيرفر البث السريع الاحتياطي');
-                    setPlayerError('');
-                  }}
+                  onClick={handleRunPlayerTest}
                   className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-white transition"
                   style={{ backgroundColor: accentColor }}
                 >
-                  التبديل للسيرفر الاحتياطي فوراً
+                  تشغيل فيديو «اختبار المشغل»
                 </button>
               </div>
             )}
@@ -2818,7 +2954,7 @@ function MediaDetailAndPlayerModal({
           <div className="bg-[#0d121f] border-t border-white/10 p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs text-gray-300">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="font-semibold text-white">{activeStreamLabel || 'المشغل الموحد'}</span>
+              <span className="font-semibold text-white">{activeStreamLabel || 'لم يُختر مصدر بعد'}</span>
               <span className="text-gray-500">|</span>
               <span>{playerStatus}</span>
             </div>
@@ -2997,9 +3133,33 @@ function MediaDetailAndPlayerModal({
               </button>
             </div>
 
+            {addonReports.length > 0 && (
+              <div className="mb-4 bg-black/40 border border-white/10 rounded-xl p-3 space-y-1.5">
+                <div className="text-[11px] font-bold text-gray-400 mb-1">سجل نتائج الإضافات:</div>
+                {addonReports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-b border-white/5 last:border-b-0 pb-1 last:pb-0"
+                  >
+                    <span className="font-bold text-white">{rep.name}</span>
+                    <span className="text-gray-400 font-mono">
+                      {rep.connected ? `HTTP ${rep.status}` : `فشل (${rep.status || 'ERR'})`} | أعاد: {rep.totalFound} | قابل للتشغيل: {rep.playableCount}
+                    </span>
+                    {rep.error && (
+                      <span className={rep.connected ? 'text-amber-300' : 'text-red-300'}>{rep.error}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
             {loadingStreams ? (
               <div className="py-8 text-center text-gray-400 text-sm">
                 جاري جلب الروابط من إضافات Azozflix...
+              </div>
+            ) : streams.length === 0 ? (
+              <div className="py-6 px-4 text-center text-gray-300 text-xs sm:text-sm bg-black/30 border border-white/10 rounded-xl mb-4">
+                لا توجد روابط مباشرة متاحة لهذا العمل حالياً. يمكنك إدخال رابط مباشر بالأسفل أو استخدام «اختبار المشغل».
               </div>
             ) : (
               <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1 mb-4">
@@ -3031,6 +3191,25 @@ function MediaDetailAndPlayerModal({
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {showDemoInList && (
+              <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-amber-300">وضع اختبار المشغل فقط</div>
+                  <div className="text-xs text-gray-200 truncate">فيديو تجريبي HLS (ليس مصدراً للعمل)</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveStreamUrl(DEMO_PLAYER_STREAM_URL);
+                    setActiveStreamLabel('اختبار المشغل (فيديو تجريبي HLS)');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 text-xs font-bold text-amber-200 shrink-0"
+                >
+                  تشغيل الاختبار
+                </button>
               </div>
             )}
 
@@ -3144,9 +3323,9 @@ function AzozflixMain() {
   const [catalog, setCatalog] = useState(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.CATALOG);
-      if (saved) {
+      if (saved !== null) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(normalizeMediaItem);
+        if (Array.isArray(parsed)) return parsed.map(normalizeMediaItem);
       }
     } catch {
       // ignore
@@ -3639,7 +3818,7 @@ function AzozflixMain() {
       const pinned = catalog.find((c) => c.id === theme.heroId);
       if (pinned) return pinned;
     }
-    return filteredCatalog[0] || catalog[0] || INITIAL_CATALOG[0];
+    return filteredCatalog[0] || catalog[0] || null;
   }, [filteredCatalog, catalog, theme.heroId]);
 
   const executeTitiRootAction = useCallback(
@@ -3767,8 +3946,7 @@ function AzozflixMain() {
                   fullDetails = {
                     ...first,
                     ...detJson,
-                    imdbId:
-                      detJson?.external_ids?.imdb_id || (type === 'movie' ? 'tt1375666' : 'tt0903747')
+                    imdbId: detJson?.external_ids?.imdb_id || ''
                   };
                 }
               } catch {
@@ -3828,8 +4006,8 @@ function AzozflixMain() {
         sender: currentUser,
         geminiApiKey,
         fallback: async () => ({
-          steps: ['فحص الاتصال بشبكة Gemini...'],
-          reply: '⚠️ غير متصل بشبكة Gemini حالياً (السيرفر مضغوط أو الاتصال منقطع). تم إيقاف الوضع المحلي حسب طلبك.',
+          steps: ['فحص الاتصال بشبكة الذكاء الاصطناعي...'],
+          reply: '⚠️ غير متصل بمزوّد ذكاء اصطناعي حالياً — تم التحويل إلى الوضع المحلي.',
           action: 'NONE',
           payload: {}
         }),
@@ -3848,6 +4026,9 @@ function AzozflixMain() {
       });
 
       const stepsList = Array.isArray(aiResponse.steps) ? aiResponse.steps : ['تنفيذ المهمة...'];
+      const responderLabel = aiResponse.providerName
+        ? `تيتي (${aiResponse.providerName} 🤖)`
+        : 'تيتي (الوضع المحلي 🤖)';
       for (let i = 0; i < stepsList.length; i++) {
         setTitiLiveStep(`⚙️ [${i + 1}/${stepsList.length}] ${stepsList[i]}`);
         await new Promise((r) => setTimeout(r, 350));
@@ -3857,7 +4038,7 @@ function AzozflixMain() {
 
       const titiReplyMsg = {
         id: `titi-priv-rep-${Date.now()}`,
-        sender: 'تيتي (المعماري الخارق 🤖)',
+        sender: responderLabel,
         role: 'ai',
         steps: stepsList,
         text: aiResponse.reply,
@@ -3922,19 +4103,19 @@ function AzozflixMain() {
     if (isCallingTiti) {
       setPublicTitiTyping(true);
       try {
-    const recentChat = chatMessages
+        const recentChat = chatMessages
           .slice(-6)
           .map((m) => `${m.sender}: ${m.text}`)
           .join('\n');
 
-                const aiResponse = await runTitiEngine({
+        const aiResponse = await runTitiEngine({
           mode: 'public',
           userMessage: text,
           sender: currentUser,
           geminiApiKey,
           fallback: async () => ({
             steps: [],
-            reply: '⚠️ غير متصل بشبكة Gemini حالياً، ما أقدر أرد من الوضع المحلي حسب طلبك.',
+            reply: '⚠️ غير متصل بمزوّد ذكاء اصطناعي حالياً — تم التحويل إلى الوضع المحلي.',
             action: 'NONE',
             payload: {}
           }),
@@ -3949,10 +4130,10 @@ function AzozflixMain() {
 
         const titiPublicMsg = {
           id: `titi-pub-${Date.now()}`,
-          sender: 'تيتي 😄',
+          sender: aiResponse.providerName ? `تيتي (${aiResponse.providerName}) 😄` : 'تيتي (محلي) 😄',
           role: 'ai',
           deviceColor: '#c084fc',
-          deviceLabel: 'صديق الشات',
+          deviceLabel: aiResponse.providerName ? `خارجي: ${aiResponse.providerName}` : 'الوضع المحلي',
           text: aiResponse.reply,
           isSpoiler: false,
           replyTo: { id: userMsg.id, sender: userMsg.sender, text: userMsg.text.slice(0, 50) },
@@ -4260,7 +4441,7 @@ function AzozflixMain() {
         details = {
           ...rawTmdb,
           ...full,
-          imdbId: full?.external_ids?.imdb_id || (type === 'movie' ? 'tt1375666' : 'tt0903747')
+          imdbId: full?.external_ids?.imdb_id || ''
         };
       }
     } catch {
@@ -4768,8 +4949,14 @@ function AzozflixMain() {
           {filteredCatalog.length === 0 ? (
             <div className="bg-white/5 border border-white/10 rounded-3xl p-12 text-center">
               <Film className="w-12 h-12 text-gray-500 mx-auto mb-3" />
-              <h3 className="text-lg font-bold text-white mb-1">لا توجد نتائج مطابقة</h3>
-              <p className="text-sm text-gray-400">جرب البحث بكلمة أخرى أو اختر تصنيفاً مختلفاً.</p>
+              <h3 className="text-lg font-bold text-white mb-1">
+                {catalog.length === 0 ? 'المكتبة فارغة حالياً' : 'لا توجد نتائج مطابقة'}
+              </h3>
+              <p className="text-sm text-gray-400">
+                {catalog.length === 0
+                  ? 'تم حفظ المكتبة فارغة؛ يمكنك استيراد أعمال جديدة من غرفة الإدارة.'
+                  : 'جرب البحث بكلمة أخرى أو اختر تصنيفاً مختلفاً.'}
+              </p>
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
@@ -4908,7 +5095,7 @@ function AzozflixMain() {
                           )}
                           {msg.role === 'ai' && (
                             <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold">
-                              تيتي
+                              {msg.deviceLabel || 'تيتي'}
                             </span>
                           )}
                         </div>
@@ -5179,20 +5366,22 @@ function AzozflixMain() {
                   <button
                     onClick={() => setAdminTab('design')}
                     className={`px-3 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 border transition ${
-                      aiStatus.connected
+                      aiStatus.state === 'connected'
                         ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        : aiStatus.state === 'failed'
+                        ? 'bg-red-500/15 border-red-500/30 text-red-300'
                         : 'bg-amber-500/15 border-amber-500/30 text-amber-300 hover:bg-amber-500/25'
                     }`}
                   >
-                    {aiStatus.connected ? (
+                    {aiStatus.state === 'connected' ? (
                       <>
                         <Wifi className="w-3.5 h-3.5" />
-                        متصل — {aiStatus.providerName} 🟢
+                        {aiStatus.label}
                       </>
                     ) : (
                       <>
                         <WifiOff className="w-3.5 h-3.5" />
-                        وضع محلي ذكي 🟡 (اضغط لإعداد المزوّدين)
+                        {aiStatus.label} (اضغط لإعداد/اختبار المزوّدين)
                       </>
                     )}
                   </button>
@@ -5410,64 +5599,134 @@ function AzozflixMain() {
                       {tmdbResults.map((res) => (
                         <div
                           key={res.id}
-                          className="bg-black/40 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-3"
+                          className="bg-black/40 border border-white/10 rounded-2xl p-3 flex items-center gap-3"
                         >
-                          <div className="min-w-0">
-                            <span className="text-[10px] font-bold text-sky-400">
-                              {res.media_type === 'tv' ? 'مسلسل' : 'فيلم'}
-                            </span>
-                            <div className="text-sm font-bold text-white truncate">
+                          <img
+                            src={
+                              res.poster_path
+                                ? `https://image.tmdb.org/t/p/w200${res.poster_path}`
+                                : FALLBACK_POSTER
+                            }
+                            alt=""
+                            className="w-12 h-18 object-cover rounded-lg shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-white truncate">
                               {res.title || res.name}
                             </div>
-                            <div className="text-xs text-gray-400">
+                            <div className="text-[11px] text-gray-400 mb-2">
+                              {res.media_type === 'tv' ? 'مسلسل' : 'فيلم'} •{' '}
                               {(res.release_date || res.first_air_date || '').slice(0, 4)}
                             </div>
+                            <button
+                              onClick={() => handleImportTmdbItem(res)}
+                              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white"
+                            >
+                              + إضافة للمكتبة
+                            </button>
                           </div>
-                          <button
-                            onClick={() => handleImportTmdbItem(res)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white shrink-0"
-                          >
-                            + إضافة
-                          </button>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
 
-                <div className="pt-6 border-t border-white/10">
-                  <h3 className="text-base font-bold text-white mb-3">إدارة الأقسام الفرعية</h3>
-                  <div className="flex flex-wrap gap-2 mb-4">
+                <div className="border-t border-white/10 pt-6">
+                  <h3 className="text-base font-bold text-white mb-3">إدارة الأقسام والتصنيفات</h3>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!newSubCatName.trim()) return;
+                      setSubCategories((prev) => ({
+                        ...prev,
+                        [newSubCatType]: [
+                          ...(prev[newSubCatType] || ['الكل']),
+                          newSubCatName.trim()
+                        ]
+                      }));
+                      setNewSubCatName('');
+                      showToast('تمت إضافة التصنيف الجديد');
+                    }}
+                    className="flex flex-wrap gap-2 mb-4"
+                  >
                     <select
                       value={newSubCatType}
                       onChange={(e) => setNewSubCatType(e.target.value)}
                       className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
                     >
-                      <option value="movie">قسم الأفلام</option>
-                      <option value="series">قسم المسلسلات</option>
+                      <option value="movie">قسم أفلام</option>
+                      <option value="series">قسم مسلسلات</option>
                     </select>
                     <input
                       type="text"
                       value={newSubCatName}
                       onChange={(e) => setNewSubCatName(e.target.value)}
-                      placeholder="اسم القسم الفرعي الجديد..."
-                      className="flex-1 bg-black/40 border border-white/15 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white"
+                      placeholder="اسم التصنيف الجديد (مثلاً: أنمي، رعب)..."
+                      className="flex-1 min-w-[200px] bg-black/40 border border-white/15 rounded-xl px-4 py-2 text-xs sm:text-sm text-white"
                     />
                     <button
-                      onClick={() => {
-                        if (!newSubCatName.trim()) return;
-                        setSubCategories((prev) => ({
-                          ...prev,
-                          [newSubCatType]: [...new Set([...prev[newSubCatType], newSubCatName.trim()])]
-                        }));
-                        setNewSubCatName('');
-                        showToast('تمت إضافة القسم الفرعي');
-                      }}
+                      type="submit"
                       className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-white"
                       style={{ backgroundColor: theme.accentColor }}
                     >
                       إضافة قسم
                     </button>
+                  </form>
+                </div>
+
+                <div className="border-t border-white/10 pt-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <h3 className="text-base font-bold text-white">
+                      الأعمال الحالية في المكتبة ({catalog.length})
+                    </h3>
+                    {catalog.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatalog([]);
+                          showToast('تم تفريغ المكتبة وحفظها فارغة');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 text-xs font-bold transition"
+                      >
+                        حذف المكتبة بالكامل
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2 max-h-72 overflow-y-auto">
+                    {catalog.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 bg-black/30 border border-white/10 rounded-xl p-2.5"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={item.poster}
+                            alt=""
+                            onError={(e) => {
+                              e.currentTarget.src = FALLBACK_POSTER;
+                            }}
+                            className="w-10 h-14 object-cover rounded-lg shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-bold text-white truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-[11px] text-gray-400">
+                              {item.type === 'movie' ? 'فيلم' : 'مسلسل'} • {item.subCategory}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() =>
+                            setCatalog((prev) => prev.filter((c) => c.id !== item.id))
+                          }
+                          className="p-2 rounded-xl bg-red-500/15 hover:bg-red-600 text-red-300 hover:text-white transition"
+                          title="حذف العمل"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -5475,27 +5734,27 @@ function AzozflixMain() {
 
             {adminTab === 'addons' && (
               <div className="space-y-6">
-                <form onSubmit={handleAddAddon} className="flex flex-col sm:flex-row gap-2">
+                <form onSubmit={handleAddAddon} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <input
                     type="text"
                     value={newAddonName}
                     onChange={(e) => setNewAddonName(e.target.value)}
-                    placeholder="اسم الإضافة..."
-                    className="sm:w-48 bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    placeholder="اسم السيرفر أو الإضافة"
+                    className="bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white"
                   />
                   <input
                     type="url"
                     value={newAddonUrl}
                     onChange={(e) => setNewAddonUrl(e.target.value)}
-                    placeholder="رابط manifest.json..."
-                    className="flex-1 bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    placeholder="https://.../manifest.json"
+                    className="bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white"
                   />
                   <button
                     type="submit"
-                    className="px-5 py-2.5 rounded-xl font-bold text-sm text-white"
+                    className="py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold text-white"
                     style={{ backgroundColor: theme.accentColor }}
                   >
-                    إضافة سورس
+                    + إضافة سورس Stremio
                   </button>
                 </form>
 
@@ -5503,30 +5762,50 @@ function AzozflixMain() {
                   {addons.map((addon, idx) => (
                     <div
                       key={addon.id}
-                      className="bg-black/40 border border-white/10 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                      className="flex flex-wrap items-center justify-between gap-3 bg-black/35 border border-white/10 rounded-2xl p-3.5"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-white">{addon.name}</div>
-                        <div className="text-xs text-gray-400 truncate font-mono">{addon.url}</div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold px-2 py-0.5 rounded bg-white/10 text-gray-300">
+                            #{idx + 1}
+                          </span>
+                          <span className="text-sm font-bold text-white truncate">{addon.name}</span>
+                        </div>
+                        <div className="text-xs text-gray-400 truncate mt-1">{addon.url}</div>
                       </div>
+
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => moveAddon(idx, -1)}
-                          className="p-2 rounded-lg bg-white/5 hover:bg-white/15 text-gray-300"
+                          disabled={idx === 0}
+                          className="p-2 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-30"
                         >
                           <ArrowUp className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() => moveAddon(idx, 1)}
-                          className="p-2 rounded-lg bg-white/5 hover:bg-white/15 text-gray-300"
+                          disabled={idx === addons.length - 1}
+                          className="p-2 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-30"
                         >
                           <ArrowDown className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() =>
-                            setAddons((prev) => prev.filter((item) => item.id !== addon.id))
+                            setAddons((prev) =>
+                              prev.map((a) => (a.id === addon.id ? { ...a, enabled: !a.enabled } : a))
+                            )
                           }
-                          className="p-2 rounded-lg bg-red-500/15 hover:bg-red-600 text-red-300 hover:text-white"
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                            addon.enabled
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                              : 'bg-white/10 text-gray-400'
+                          }`}
+                        >
+                          {addon.enabled ? 'مفعل' : 'معطل'}
+                        </button>
+                        <button
+                          onClick={() => setAddons((prev) => prev.filter((a) => a.id !== addon.id))}
+                          className="p-2 rounded-xl bg-red-500/15 hover:bg-red-600 text-red-300 hover:text-white"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -5539,32 +5818,30 @@ function AzozflixMain() {
 
             {adminTab === 'users' && (
               <div className="space-y-3">
-                {usersList.map((u) => {
-                  const isProtectedOwner = u.role === 'owner' || u.username.toLowerCase() === 'azoz';
-                  return (
-                    <div
-                      key={u.id}
-                      className="bg-black/40 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
-                    >
+                {usersList.map((u) => (
+                  <div
+                    key={u.id}
+                    className="flex flex-wrap items-center justify-between gap-3 bg-black/35 border border-white/10 rounded-2xl p-4"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center font-bold text-white">
+                        {u.username.slice(0, 2).toUpperCase()}
+                      </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-white">{u.username}</span>
+                          <span className="text-sm font-bold text-white">{u.username}</span>
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              isProtectedOwner
+                              u.role === 'owner'
                                 ? 'bg-amber-500/20 text-amber-300'
                                 : u.role === 'admin'
                                 ? 'bg-sky-500/20 text-sky-300'
                                 : 'bg-white/10 text-gray-300'
                             }`}
                           >
-                            {isProtectedOwner
-                              ? 'المالك المؤسس (محمي)'
-                              : u.role === 'admin'
-                              ? 'مشرف'
-                              : 'عضو'}
+                            {u.role === 'owner' ? 'المالك' : u.role === 'admin' ? 'مشرف' : 'عضو'}
                           </span>
-                          {!u.approved && !isProtectedOwner && (
+                          {!u.approved && (
                             <span className="px-2 py-0.5 rounded bg-yellow-500/20 text-yellow-300 text-[10px] font-bold">
                               بانتظار الموافقة
                             </span>
@@ -5576,207 +5853,44 @@ function AzozflixMain() {
                           )}
                         </div>
                       </div>
-
-                      {!isProtectedOwner && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          {!u.approved && (
-                            <button
-                              onClick={() => handleUserAction(u, 'approve')}
-                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white"
-                            >
-                              قبول العضوية
-                            </button>
-                          )}
-                          {isOwnerUser && (
-                            <button
-                              onClick={() => handleUserAction(u, 'promote')}
-                              className="px-3 py-1.5 rounded-xl bg-sky-600/30 hover:bg-sky-600 text-sky-200 hover:text-white text-xs font-bold"
-                            >
-                              {u.role === 'admin' ? 'إزالة الإشراف' : 'ترقية لمشرف'}
-                            </button>
-                          )}
-                          <button
-                            onClick={() => handleUserAction(u, 'ban')}
-                            className="px-3 py-1.5 rounded-xl bg-red-600/30 hover:bg-red-600 text-red-200 hover:text-white text-xs font-bold"
-                          >
-                            {u.banned ? 'فك الحظر' : 'حظر'}
-                          </button>
-                        </div>
-                      )}
                     </div>
-                  );
-                })}
+
+                    {u.role !== 'owner' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!u.approved && (
+                          <button
+                            onClick={() => handleUserAction(u, 'approve')}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white"
+                          >
+                            موافقة وتفعيل
+                          </button>
+                        )}
+                        {isOwnerUser && (
+                          <button
+                            onClick={() => handleUserAction(u, 'promote')}
+                            className="px-3 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/40 text-sky-300 text-xs font-bold"
+                          >
+                            {u.role === 'admin' ? 'إزالة الإشراف' : 'ترقية لمشرف'}
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleUserAction(u, 'ban')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                            u.banned
+                              ? 'bg-white/10 text-gray-200 hover:bg-white/20'
+                              : 'bg-red-600/20 text-red-300 hover:bg-red-600 hover:text-white'
+                          }`}
+                        >
+                          {u.banned ? 'فك الحظر' : 'حظر'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
           </div>
         </main>
-      )}
-
-      {authModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xl flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-[#111625] border border-white/15 rounded-3xl p-6 sm:p-8 text-white shadow-2xl relative">
-            <button
-              onClick={() => setAuthModalOpen(false)}
-              className="absolute top-5 left-5 p-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-400"
-            >
-              ✕
-            </button>
-
-            <h2 className="text-xl font-black mb-1">
-              {authMode === 'login' ? 'تسجيل الدخول إلى Azozflix' : 'إنشاء عضوية جديدة'}
-            </h2>
-            <p className="text-xs text-gray-400 mb-6">
-              {authMode === 'login'
-                ? 'أدخل بيانات حسابك للمتابعة'
-                : 'تتطلب العضويات الجديدة موافقة الإدارة قبل التفعيل'}
-            </p>
-
-            <form onSubmit={handleAuthSubmit} className="space-y-4">
-              <div>
-                <label className="text-xs text-gray-300 block mb-1">اسم المستخدم</label>
-                <input
-                  type="text"
-                  value={authUsername}
-                  onChange={(e) => setAuthUsername(e.target.value)}
-                  className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-white/40"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-gray-300 block mb-1">كلمة المرور</label>
-                <input
-                  type="password"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-white/40"
-                />
-              </div>
-
-              {authMode === 'register' && (
-                <div>
-                  <label className="text-xs text-gray-300 block mb-1">تأكيد كلمة المرور</label>
-                  <input
-                    type="password"
-                    value={authConfirmPassword}
-                    onChange={(e) => setAuthConfirmPassword(e.target.value)}
-                    className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-white/40"
-                  />
-                </div>
-              )}
-
-              {authMessage.text && (
-                <div
-                  className={`p-3 rounded-xl text-xs font-semibold ${
-                    authMessage.type === 'error'
-                      ? 'bg-red-500/20 text-red-300 border border-red-500/30'
-                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                  }`}
-                >
-                  {authMessage.text}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className="w-full py-3 rounded-xl font-bold text-sm text-white transition"
-                style={{ backgroundColor: theme.accentColor }}
-              >
-                {authMode === 'login' ? 'دخول' : 'إرسال طلب التسجيل'}
-              </button>
-            </form>
-
-            <div className="mt-5 text-center">
-              <button
-                onClick={() => {
-                  setAuthMode(authMode === 'login' ? 'register' : 'login');
-                  setAuthMessage({ type: '', text: '' });
-                }}
-                className="text-xs text-gray-400 hover:text-white underline"
-              >
-                {authMode === 'login'
-                  ? 'ليس لديك حساب؟ سجل عضوية جديدة'
-                  : 'لديك حساب بالفعل؟ سجل الدخول'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {profileModalOpen && currentUser && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xl flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-[#111625] border border-white/15 rounded-3xl p-6 text-white shadow-2xl relative">
-            <button
-              onClick={() => setProfileModalOpen(false)}
-              className="absolute top-5 left-5 p-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-400"
-            >
-              ✕
-            </button>
-
-            <h3 className="text-lg font-bold mb-4">إعدادات الملف الشخصي</h3>
-
-            <div className="flex items-center gap-4 mb-6">
-              <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
-                {currentUser.avatar ? (
-                  <img src={currentUser.avatar} alt="" className="w-full h-full object-cover" />
-                ) : (
-                  <User className="w-10 h-10 text-gray-400" />
-                )}
-              </div>
-              <div>
-                <div className="font-bold text-base">{currentUser.username}</div>
-                <div className="text-xs text-gray-400 mb-2">الجهاز: {activeDeviceInfo.label}</div>
-
-                {activeDeviceInfo.isMobile ? (
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    تغيير الصورة (من الجوال)
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleMobileAvatarUpload}
-                      className="hidden"
-                    />
-                  </label>
-                ) : (
-                  <span className="text-[11px] text-amber-300/90 block">
-                    تغيير الصورة الشخصية متاح حصرياً عبر تطبيق الجوال (iPhone / Android)
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="bg-black/40 border border-white/10 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold flex items-center gap-1.5">
-                  <Lock className="w-4 h-4 text-amber-400" />
-                  قفل الملف الشخصي برمز PIN (4 أرقام)
-                </span>
-                <span className="text-[11px] text-emerald-400">
-                  {currentUser.pin ? 'مفعّل' : 'غير مفعّل'}
-                </span>
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  maxLength={4}
-                  inputMode="numeric"
-                  value={newPinInput}
-                  onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder="أدخل 4 أرقام أو اتركه فارغاً للإلغاء"
-                  className="flex-1 bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                />
-                <button
-                  onClick={handleSaveProfilePin}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white"
-                  style={{ backgroundColor: theme.accentColor }}
-                >
-                  حفظ
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
       )}
 
       {selectedMedia && (
@@ -5796,13 +5910,180 @@ function AzozflixMain() {
             onEndWatchParty={handleEndWatchParty}
             chatMessages={chatMessages}
             onQuickSendChatMessage={handleQuickSendFromPlayer}
-            onRequireAuth={() => {
-              setSelectedMedia(null);
-              setAuthMode('login');
-              setAuthModalOpen(true);
-            }}
+            onRequireAuth={() => setAuthModalOpen(true)}
           />
         </PlayerErrorBoundary>
+      )}
+
+      {authModalOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xl flex items-center justify-center p-4"
+        >
+          <div className="max-w-md w-full bg-[#101522] border border-white/15 rounded-3xl p-6 sm:p-8 text-white shadow-2xl">
+            <div className="flex items-center justify-between mb-6">
+              <h3 className="text-xl font-bold">
+                {authMode === 'login' ? 'تسجيل الدخول إلى Azozflix' : 'إنشاء حساب جديد'}
+              </h3>
+              <button
+                onClick={() => setAuthModalOpen(false)}
+                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 bg-black/40 p-1 rounded-2xl mb-6">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthMessage({ type: '', text: '' });
+                }}
+                className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition ${
+                  authMode === 'login' ? 'bg-white/15 text-white' : 'text-gray-400'
+                }`}
+              >
+                دخول
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('register');
+                  setAuthMessage({ type: '', text: '' });
+                }}
+                className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition ${
+                  authMode === 'register' ? 'bg-white/15 text-white' : 'text-gray-400'
+                }`}
+              >
+                حساب جديد
+              </button>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              <div>
+                <label className="text-xs text-gray-400 block mb-1">اسم المستخدم</label>
+                <input
+                  type="text"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                  placeholder="أدخل اسم المستخدم"
+                  className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-white/40"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs text-gray-400 block mb-1">كلمة المرور</label>
+                <input
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-white/40"
+                />
+              </div>
+
+              {authMode === 'register' && (
+                <div>
+                  <label className="text-xs text-gray-400 block mb-1">تأكيد كلمة المرور</label>
+                  <input
+                    type="password"
+                    value={authConfirmPassword}
+                    onChange={(e) => setAuthConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-white/40"
+                  />
+                </div>
+              )}
+
+              {authMessage.text && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold ${
+                    authMessage.type === 'success'
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-red-500/15 text-red-300 border border-red-500/30'
+                  }`}
+                >
+                  {authMessage.text}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl font-bold text-sm text-white shadow-lg transition"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                {authMode === 'login' ? 'دخول' : 'إرسال طلب التسجيل'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {profileModalOpen && currentUser && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xl flex items-center justify-center p-4"
+        >
+          <div className="max-w-md w-full bg-[#101522] border border-white/15 rounded-3xl p-6 text-white shadow-2xl">
+            <div className="flex items-center justify-between mb-5">
+              <h3 className="text-lg font-bold">إعدادات الملف الشخصي</h3>
+              <button
+                onClick={() => setProfileModalOpen(false)}
+                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-16 h-16 rounded-2xl overflow-hidden bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                {currentUser.avatar ? (
+                  <img src={currentUser.avatar} alt="" className="w-full h-full object-cover" />
+                ) : (
+                  <User className="w-8 h-8 text-gray-300" />
+                )}
+              </div>
+              <div>
+                <div className="font-bold text-base">{currentUser.username}</div>
+                <label className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer transition">
+                  <Upload className="w-3.5 h-3.5" />
+                  تغيير الصورة الرمزية
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleMobileAvatarUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="border-t border-white/10 pt-4">
+              <label className="text-xs text-gray-400 block mb-1.5">
+                رمز قفل الملف الشخصي (4 أرقام — اتركه فارغاً لإلغاء القفل)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  maxLength={4}
+                  inputMode="numeric"
+                  value={newPinInput}
+                  onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
+                  placeholder={currentUser.pin ? 'مفعل حالياً (••••)' : 'مثال: 1234'}
+                  className="flex-1 bg-black/40 border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white"
+                />
+                <button
+                  onClick={handleSaveProfilePin}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white"
+                  style={{ backgroundColor: theme.accentColor }}
+                >
+                  حفظ PIN
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
