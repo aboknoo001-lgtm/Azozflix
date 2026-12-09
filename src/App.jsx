@@ -2177,133 +2177,160 @@ function MediaDetailAndPlayerModal({
   }, [rawSubtitleText, subtitleOffset]);
 
  const fetchAddonStreams = useCallback(async () => {
-    setLoadingStreams(true);
-    setPlayerError('');
-    setAddonReports([]);
+  setLoadingStreams(true);
+  setPlayerError('');
+  setAddonReports([]);
 
-    const collected = [];
-    if (Array.isArray(safeItem.customStreams)) {
-      safeItem.customStreams.forEach((cs, idx) => {
-        if (cs && typeof cs.url === 'string' && /^https?:\/\//i.test(cs.url.trim())) {
-          collected.push({
-            id: `custom-${idx}`,
-            addon: 'Azozflix Direct',
-            title: cs.label || `سيرفر مخصص ${idx + 1}`,
-            url: cs.url.trim()
-          });
-        }
-      });
-    }
+  const collected = [];
+  const seenUrls = new Set();
 
-    if (!safeItem.imdbId) {
-      setStreams(collected);
-      setLoadingStreams(false);
-      return;
-    }
+  const pushPlayableStream = (id, addonName, title, url) => {
+    const cleanUrl = typeof url === 'string' ? url.trim() : '';
+    if (!/^https?:\/\//i.test(cleanUrl)) return false;
+    if (seenUrls.has(cleanUrl)) return false;
+    seenUrls.add(cleanUrl);
+    collected.push({
+      id,
+      addon: addonName || 'Stremio Addon',
+      title: String(title || addonName || 'سيرفر بث').split('\n')[0].trim(),
+      url: cleanUrl
+    });
+    return true;
+  };
 
-    const activeAddons = (Array.isArray(addons) ? addons : []).filter(
-      (a) => a && a.enabled !== false && typeof a.url === 'string' && a.url.trim()
-    );
-
-    const endpointPath =
-      safeItem.type === 'movie'
-        ? `stream/movie/${safeItem.imdbId}.json`
-        : `stream/series/${safeItem.imdbId}:${selectedSeason}:${selectedEpisode}.json`;
-
-    const tryFetchJson = async (url) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
-      try {
-        const res = await fetch(url, { signal: controller.signal });
-        if (!res.ok) return { ok: false, status: res.status, data: null };
-        const data = await res.json();
-        return { ok: true, status: res.status, data };
-      } catch {
-        return { ok: false, status: 0, data: null };
-      } finally {
-        clearTimeout(timer);
+  if (Array.isArray(safeItem.customStreams)) {
+    safeItem.customStreams.forEach((cs, idx) => {
+      if (cs && typeof cs === 'object') {
+        pushPlayableStream(
+          `custom-${idx}`,
+          'Azozflix Direct',
+          cs.label || `سيرفر مخصص ${idx + 1}`,
+          cs.url
+        );
       }
-    };
+    });
+  }
 
-    const reports = await Promise.all(
-      activeAddons.map(async (addon) => {
-        const cleanBase = addon.url.trim().replace(/\/manifest\.json\/?$/i, '').replace(/\/+$/, '');
-        const targetUrl = `${cleanBase}/${endpointPath}`;
-        const attempts = [
-          targetUrl,
-          `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
-          `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`
-        ];
+  if (!safeItem.imdbId) {
+    setStreams(collected);
+    setLoadingStreams(false);
+    return;
+  }
 
-        let lastStatus = 0;
-        let rawStreams = null;
+  const activeAddons = (Array.isArray(addons) ? addons : []).filter(
+    (a) => a && a.enabled !== false && typeof a.url === 'string' && a.url.trim()
+  );
 
-        for (const candidate of attempts) {
-          const out = await tryFetchJson(candidate);
-          if (out.status) lastStatus = out.status;
-          if (out.ok && out.data && Array.isArray(out.data.streams)) {
-            rawStreams = out.data.streams;
-            break;
-          }
+  const endpointPath =
+    safeItem.type === 'movie'
+      ? `stream/movie/${encodeURIComponent(safeItem.imdbId)}.json`
+      : `stream/series/${encodeURIComponent(safeItem.imdbId)}:${Number(selectedSeason) || 1}:${Number(selectedEpisode) || 1}.json`;
+
+  const fetchJsonWithTimeout = async (url, timeoutMs = 6000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' }
+      });
+      if (!res.ok) return { ok: false, status: res.status, data: null };
+      const data = await res.json();
+      return { ok: true, status: res.status, data };
+    } catch {
+      return { ok: false, status: 0, data: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const reports = await Promise.all(
+    activeAddons.map(async (addon) => {
+      const cleanBase = addon.url
+        .trim()
+        .replace(/\/manifest\.json\/?$/i, '')
+        .replace(/\/+$/, '');
+      const targetUrl = `${cleanBase}/${endpointPath}`;
+
+      const candidates = [
+        targetUrl,
+        `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`
+      ];
+
+      let lastStatus = 0;
+      let rawStreams = null;
+
+      for (const candidate of candidates) {
+        const result = await fetchJsonWithTimeout(candidate);
+        if (result.status) lastStatus = result.status;
+        if (result.ok && result.data && Array.isArray(result.data.streams)) {
+          rawStreams = result.data.streams;
+          break;
         }
+      }
 
-        if (!rawStreams) {
-          return {
-            id: addon.id,
-            name: addon.name || 'Stremio Addon',
-            connected: false,
-            status: lastStatus,
-            totalFound: 0,
-            playableCount: 0,
-            error: lastStatus ? `فشل الاتصال (HTTP ${lastStatus})` : 'فشل الاتصال أو حظر CORS / انتهاء المهلة'
-          };
-        }
-
-        let playableCount = 0;
-        let sampleNonDirectTitle = '';
-
-        rawStreams.forEach((st, idx) => {
-          if (!st || typeof st !== 'object') return;
-          if (typeof st.url === 'string' && /^https?:\/\//i.test(st.url.trim())) {
-            playableCount += 1;
-            collected.push({
-              id: `${addon.id}-${idx}`,
-              addon: addon.name || 'Stremio Addon',
-              title: st.title || st.name || `${addon.name} #${idx + 1}`,
-              url: st.url.trim()
-            });
-          } else if (!sampleNonDirectTitle) {
-            sampleNonDirectTitle = String(
-              st.title || st.name || (st.infoHash ? `infoHash: ${st.infoHash}` : 'عنصر بدون url مباشر')
-            ).split('\n')[0];
-          }
-        });
-
+      if (!rawStreams) {
         return {
           id: addon.id,
           name: addon.name || 'Stremio Addon',
-          connected: true,
-          status: lastStatus || 200,
-          totalFound: rawStreams.length,
-          playableCount,
-          error:
-            playableCount === 0
-              ? sampleNonDirectTitle
-                ? `أعاد ${rawStreams.length} عنصر غير مباشر (${sampleNonDirectTitle})`
-                : 'لم تُرجع الإضافة روابط بث مباشر لهذا العمل'
-              : ''
+          connected: false,
+          status: lastStatus,
+          totalFound: 0,
+          playableCount: 0,
+          error: lastStatus
+            ? `فشل الاتصال (HTTP ${lastStatus})`
+            : 'تعذر الوصول (حظر CORS أو انتهاء المهلة)'
         };
-      })
-    );
+      }
 
-    setAddonReports(reports);
-    setStreams(collected);
-    if (collected.length > 0 && !activeStreamUrl) {
+      let playableCount = 0;
+      let nonDirectSample = '';
+
+      rawStreams.forEach((st, idx) => {
+        if (!st || typeof st !== 'object') return;
+        const titleText = String(st.title || st.name || '').trim();
+        const looksLikeError = /^(\[❌|\[⚠️|\[🚫|error)/i.test(titleText);
+
+        if (!looksLikeError && pushPlayableStream(`${addon.id}-${idx}`, addon.name, titleText, st.url)) {
+          playableCount += 1;
+        } else if (!nonDirectSample) {
+          nonDirectSample =
+            titleText.split('\n')[0] ||
+            (st.infoHash ? `infoHash: ${st.infoHash}` : 'عنصر غير مباشر بدون url');
+        }
+      });
+
+      return {
+        id: addon.id,
+        name: addon.name || 'Stremio Addon',
+        connected: true,
+        status: lastStatus || 200,
+        totalFound: rawStreams.length,
+        playableCount,
+        error:
+          playableCount === 0
+            ? rawStreams.length === 0
+              ? 'لم تُرجع الإضافة أي نتائج لهذا العمل'
+              : `لا يوجد رابط مباشر — ${nonDirectSample}`
+            : ''
+      };
+    })
+  );
+
+  setAddonReports(reports);
+  setStreams(collected);
+
+  if (collected.length > 0) {
+    const currentStillValid = collected.some((s) => s.url === activeStreamUrl);
+    if (!currentStillValid) {
       setActiveStreamUrl(collected[0].url);
       setActiveStreamLabel(collected[0].title);
     }
-    setLoadingStreams(false);
-  }, [safeItem, addons, selectedSeason, selectedEpisode, activeStreamUrl]);
+  }
+
+  setLoadingStreams(false);
+}, [safeItem, addons, selectedSeason, selectedEpisode, activeStreamUrl]);
   
   const fetchArabicSubtitles = useCallback(async () => {
     if (!safeItem.imdbId) {
